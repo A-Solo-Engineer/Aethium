@@ -1,0 +1,31 @@
+# Test object system, class hierarchy, method cache, and MRO
+class Base:
+    def __init__(self, name):
+        self.name = name
+
+    def greet(self):
+        return "Hello from " + self.name
+
+class Mixin:
+    def tag(self):
+        return "v1.4.0"
+
+class Derived(Base, Mixin):
+    def __init__(self, name, score):
+        self.name = name
+        self.score = score
+
+    def summary(self):
+        return self.greet() + " with score " + str(self.score)
+
+def test_classes():
+    d = Derived("AethiumEngine", 999)
+    # Repeated calls exercise the method cache
+    for i in range(10):
+        g = d.greet()
+        assert g == "Hello from AethiumEngine", "Method call failed"
+        assert d.tag() == "v1.4.0", "Mixin call failed"
+    assert d.summary() == "Hello from AethiumEngine with score 999", "Derived method failed"
+
+test_classes()
+print("Class Hierarchy & Method Cache Tests Passed")

@@ -40,7 +40,7 @@ const (
 	COMPLEX  = "COMPLEX"
 	STRING   = "STRING"
 	BYTES    = "BYTES"
-	FSTRING  = "FSTRING" 
+	FSTRING  = "FSTRING"
 	BOOL     = "BOOL"
 	NONE     = "NONE"
 	ELLIPSIS = "..."
@@ -132,7 +132,6 @@ const (
 	ASYNC    = "async"
 	AWAIT    = "await"
 
-	
 	GO    = "go"
 	SPAWN = "spawn"
 	CHAN  = "chan"

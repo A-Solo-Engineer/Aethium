@@ -1,0 +1,7 @@
+def ways(n):
+    dp = [0] * (n + 1)
+    dp[0] = 1
+    for coin in [1, 2, 5]:
+        for x in range(coin, n + 1): dp[x] += dp[x - coin]
+    return dp[n]
+print(ways(10))

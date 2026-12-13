@@ -14,15 +14,39 @@ import (
 	"sync"
 	"time"
 
+	"aethium/pkg/sandbox"
 	"aethium/pkg/vm"
 )
 
 var (
-	securityMu      sync.RWMutex
-	allowSubprocess = false
-	allowNetwork    = false
+	securityMu       sync.RWMutex
+	allowSubprocess  = false
+	allowNetwork     = false
+	allowFilesystem  = false
+	allowEnvironment = false
+	currentSandbox   *sandbox.Sandbox
 )
 
+// Deprecated: SetSandbox configures legacy global sandbox state for backward compatibility.
+// Embedders must configure sandboxes per-engine via engine.Config.SecurityPolicy.
+func SetSandbox(sb *sandbox.Sandbox) {
+	securityMu.Lock()
+	defer securityMu.Unlock()
+	if sb != nil {
+		currentSandbox = sb.Clone()
+		if currentSandbox.Policy != nil {
+			allowSubprocess = currentSandbox.Policy.AllowSubprocess
+			allowNetwork = currentSandbox.Policy.AllowNetwork
+			allowFilesystem = currentSandbox.Policy.AllowFilesystem
+			allowEnvironment = currentSandbox.Policy.AllowEnv
+		}
+	} else {
+		currentSandbox = nil
+	}
+}
+
+// Deprecated: SetSecurityOptions configures legacy global security flags.
+// Embedders must configure sandboxes per-engine via engine.Config.
 func SetSecurityOptions(allowSub, allowNet bool) {
 	securityMu.Lock()
 	defer securityMu.Unlock()
@@ -30,25 +54,205 @@ func SetSecurityOptions(allowSub, allowNet bool) {
 	allowNetwork = allowNet
 }
 
+// Deprecated: SetSandboxPolicy configures legacy global policy flags.
+// Embedders must configure sandboxes per-engine via engine.Config.
+func SetSandboxPolicy(allowSub, allowNet, allowFS, allowEnv bool) {
+	securityMu.Lock()
+	defer securityMu.Unlock()
+	allowSubprocess = allowSub
+	allowNetwork = allowNet
+	allowFilesystem = allowFS
+	allowEnvironment = allowEnv
+	if currentSandbox != nil {
+		if currentSandbox.Policy == nil {
+			currentSandbox.Policy = &sandbox.SecurityPolicy{}
+		} else {
+			currentSandbox.Policy = currentSandbox.Policy.Clone()
+		}
+		currentSandbox.Policy.AllowSubprocess = allowSub
+		currentSandbox.Policy.AllowNetwork = allowNet
+		currentSandbox.Policy.AllowFilesystem = allowFS
+		currentSandbox.Policy.AllowEnv = allowEnv
+	}
+}
+
+// Deprecated: CheckSubprocessAllowed checks legacy global subprocess permissions.
+// Internal execution must use CheckSubprocessAllowedWithSandbox(sb).
 func CheckSubprocessAllowed() error {
 	securityMu.RLock()
 	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		if err := currentSandbox.CheckSubprocess(); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
 	if !allowSubprocess {
 		return fmt.Errorf("PermissionError: subprocess execution is disabled by host configuration (opt-in via AllowSubprocess: true)")
 	}
 	return nil
 }
 
+// Deprecated: CheckNetworkAllowed checks legacy global network permissions.
+// Internal execution must use CheckNetworkAllowedWithSandbox(sb, host).
 func CheckNetworkAllowed() error {
 	securityMu.RLock()
 	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		if err := currentSandbox.CheckNetwork("*"); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
 	if !allowNetwork {
 		return fmt.Errorf("PermissionError: network and socket operations are disabled by host configuration (opt-in via AllowNetwork: true)")
 	}
 	return nil
 }
 
-func initPathlibModule() *vm.ModuleObject {
+// Deprecated: CheckFilesystemAllowed checks legacy global filesystem permissions.
+// Internal execution must use CheckFilesystemAllowedWithSandbox(sb).
+func CheckFilesystemAllowed() error {
+	securityMu.RLock()
+	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		if err := currentSandbox.CheckPathAccess(".", false); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	if !allowFilesystem {
+		return fmt.Errorf("PermissionError: filesystem operations are disabled by host configuration (opt-in via AllowFilesystem: true)")
+	}
+	return nil
+}
+
+// Deprecated: CheckPathAllowed checks legacy global path permissions.
+// Internal execution must use CheckPathAllowedWithSandbox(sb, path, write).
+func CheckPathAllowed(path string, write bool) error {
+	securityMu.RLock()
+	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		if err := currentSandbox.CheckPathAccess(path, write); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	if !allowFilesystem {
+		return fmt.Errorf("PermissionError: filesystem operations are disabled by host configuration (opt-in via AllowFilesystem: true)")
+	}
+	return nil
+}
+
+// Deprecated: CheckEnvAllowed checks legacy global environment permissions.
+// Internal execution must use CheckEnvAllowedWithSandbox(sb, name).
+func CheckEnvAllowed() error {
+	securityMu.RLock()
+	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		if err := currentSandbox.CheckEnvAccess("*"); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	if !allowEnvironment {
+		return fmt.Errorf("PermissionError: environment access is disabled by host configuration (opt-in via AllowEnv: true)")
+	}
+	return nil
+}
+
+// Deprecated: CheckEnvVarAllowed checks legacy global environment variable permissions.
+// Internal execution must use CheckEnvAllowedWithSandbox(sb, name).
+func CheckEnvVarAllowed(name string) error {
+	securityMu.RLock()
+	defer securityMu.RUnlock()
+	if currentSandbox != nil {
+		return currentSandbox.CheckEnvAccess(name)
+	}
+	if !allowEnvironment {
+		return fmt.Errorf("PermissionError: environment access is disabled by host configuration (opt-in via AllowEnv: true)")
+	}
+	return nil
+}
+
+func CheckSubprocessAllowedWithSandbox(sb *sandbox.Sandbox) error {
+	if sb != nil {
+		if err := sb.CheckSubprocess(); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: subprocess execution is prohibited: no sandbox security context associated with execution")
+}
+
+func CheckNetworkAllowedWithSandbox(sb *sandbox.Sandbox, host string) error {
+	if sb != nil {
+		if err := sb.CheckNetwork(host); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: network operations are prohibited: no sandbox security context associated with execution")
+}
+
+func CheckFilesystemAllowedWithSandbox(sb *sandbox.Sandbox) error {
+	if sb != nil {
+		if err := sb.CheckPathAccess(".", false); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: filesystem operations are prohibited: no sandbox security context associated with execution")
+}
+
+func CheckPathAllowedWithSandbox(sb *sandbox.Sandbox, path string, write bool) error {
+	if sb != nil {
+		if err := sb.CheckPathAccess(path, write); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: filesystem access is prohibited: no sandbox security context associated with execution")
+}
+
+func CheckFileReadAllowedWithSandbox(sb *sandbox.Sandbox, path string) error {
+	if sb != nil {
+		if err := sb.CheckFileRead(path); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: file read access is prohibited: no sandbox security context associated with execution")
+}
+
+func CheckFileWriteAllowedWithSandbox(sb *sandbox.Sandbox, path string) error {
+	if sb != nil {
+		if err := sb.CheckFileWrite(path); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: file write access is prohibited: no sandbox security context associated with execution")
+}
+
+func CheckEnvAllowedWithSandbox(sb *sandbox.Sandbox, name string) error {
+	if sb != nil {
+		if err := sb.CheckEnvAccess(name); err != nil {
+			return fmt.Errorf("PermissionError: %w", err)
+		}
+		return nil
+	}
+	// Fail closed: missing security context cannot silently grant access
+	return fmt.Errorf("PermissionError: environment access is prohibited: no sandbox security context associated with execution")
+}
+
+func initPathlibModule(sb *sandbox.Sandbox) *vm.ModuleObject {
 	m := vm.NewModule("pathlib")
 
 	pathClass := vm.NewClass("Path", nil)
@@ -83,6 +287,9 @@ func initPathlibModule() *vm.ModuleObject {
 			}
 			inst, _ := args[0].(*vm.InstanceObject)
 			p := string(inst.Fields["_path"].(vm.StringValue))
+			if err := CheckFileReadAllowedWithSandbox(sb, p); err != nil {
+				return vm.BoolValue(false), nil
+			}
 			_, err := os.Stat(p)
 			return vm.BoolValue(!os.IsNotExist(err)), nil
 		},
@@ -96,6 +303,9 @@ func initPathlibModule() *vm.ModuleObject {
 			}
 			inst, _ := args[0].(*vm.InstanceObject)
 			p := string(inst.Fields["_path"].(vm.StringValue))
+			if err := CheckFileReadAllowedWithSandbox(sb, p); err != nil {
+				return vm.BoolValue(false), nil
+			}
 			fi, err := os.Stat(p)
 			if err != nil {
 				return vm.BoolValue(false), nil
@@ -112,6 +322,9 @@ func initPathlibModule() *vm.ModuleObject {
 			}
 			inst, _ := args[0].(*vm.InstanceObject)
 			p := string(inst.Fields["_path"].(vm.StringValue))
+			if err := CheckFileReadAllowedWithSandbox(sb, p); err != nil {
+				return vm.BoolValue(false), nil
+			}
 			fi, err := os.Stat(p)
 			if err != nil {
 				return vm.BoolValue(false), nil
@@ -128,6 +341,9 @@ func initPathlibModule() *vm.ModuleObject {
 			}
 			inst, _ := args[0].(*vm.InstanceObject)
 			p := string(inst.Fields["_path"].(vm.StringValue))
+			if err := CheckFileReadAllowedWithSandbox(sb, p); err != nil {
+				return nil, err
+			}
 			content, err := os.ReadFile(p)
 			if err != nil {
 				return nil, fmt.Errorf("OSError: %v", err)
@@ -144,6 +360,9 @@ func initPathlibModule() *vm.ModuleObject {
 			}
 			inst, _ := args[0].(*vm.InstanceObject)
 			p := string(inst.Fields["_path"].(vm.StringValue))
+			if err := CheckFileWriteAllowedWithSandbox(sb, p); err != nil {
+				return nil, err
+			}
 			text := ""
 			if sv, ok := args[1].(vm.StringValue); ok {
 				text = string(sv)
@@ -212,6 +431,9 @@ func initPathlibModule() *vm.ModuleObject {
 	m.Exports["cwd"] = &vm.BuiltinFunction{
 		Name: "cwd",
 		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if err := CheckFileReadAllowedWithSandbox(sb, "."); err != nil {
+				return nil, err
+			}
 			dir, err := os.Getwd()
 			if err != nil {
 				return nil, fmt.Errorf("OSError: %v", err)
@@ -227,6 +449,9 @@ func initPathlibModule() *vm.ModuleObject {
 			dir, err := os.UserHomeDir()
 			if err != nil {
 				return nil, fmt.Errorf("OSError: %v", err)
+			}
+			if err := CheckFileReadAllowedWithSandbox(sb, dir); err != nil {
+				return nil, err
 			}
 			inst := vm.NewInstance(pathClass)
 			inst.Fields["_path"] = vm.StringValue(dir)
@@ -530,10 +755,188 @@ func initCollectionsModule() *vm.ModuleObject {
 		},
 	}
 
+	orderedDictClass := vm.NewClass("OrderedDict", nil)
+	orderedDictClass.Methods["__init__"] = &vm.BuiltinFunction{
+		Name: "__init__",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 1 {
+				return nil, fmt.Errorf("TypeError: OrderedDict.__init__() requires self")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj := vm.NewDict()
+			keysList := vm.NewList()
+			inst.Fields["_dict"] = dictObj
+			inst.Fields["_keys"] = keysList
+
+			setEntry := func(k, v vm.Value) {
+				if _, exists := dictObj.Get(k); !exists {
+					keysList.Elements = append(keysList.Elements, k)
+				}
+				dictObj.Set(k, v)
+			}
+
+			if len(args) > 1 {
+				if d, ok := args[1].(*vm.DictObject); ok {
+					for _, p := range d.Pairs {
+						setEntry(p.Key, p.Value)
+					}
+				} else if items := vm.ExtractIterable(args[1]); len(items) > 0 {
+					for _, it := range items {
+						if tup, ok := it.(*vm.TupleObject); ok && len(tup.Elements) >= 2 {
+							setEntry(tup.Elements[0], tup.Elements[1])
+						} else if list, ok := it.(*vm.ListObject); ok && len(list.Elements) >= 2 {
+							setEntry(list.Elements[0], list.Elements[1])
+						}
+					}
+				}
+			}
+			return vm.None, nil
+		},
+	}
+	orderedDictClass.Methods["keys"] = &vm.BuiltinFunction{
+		Name: "keys",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 1 {
+				return nil, fmt.Errorf("TypeError: keys() requires self")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			cp := make([]vm.Value, len(keysList.Elements))
+			copy(cp, keysList.Elements)
+			return vm.NewList(cp...), nil
+		},
+	}
+	orderedDictClass.Methods["values"] = &vm.BuiltinFunction{
+		Name: "values",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 1 {
+				return nil, fmt.Errorf("TypeError: values() requires self")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj, _ := inst.Fields["_dict"].(*vm.DictObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			var vals []vm.Value
+			for _, k := range keysList.Elements {
+				if v, ok := dictObj.Get(k); ok {
+					vals = append(vals, v)
+				}
+			}
+			return vm.NewList(vals...), nil
+		},
+	}
+	orderedDictClass.Methods["items"] = &vm.BuiltinFunction{
+		Name: "items",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 1 {
+				return nil, fmt.Errorf("TypeError: items() requires self")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj, _ := inst.Fields["_dict"].(*vm.DictObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			var pairs []vm.Value
+			for _, k := range keysList.Elements {
+				if v, ok := dictObj.Get(k); ok {
+					pairs = append(pairs, vm.NewTuple(k, v))
+				}
+			}
+			return vm.NewList(pairs...), nil
+		},
+	}
+	orderedDictClass.Methods["get"] = &vm.BuiltinFunction{
+		Name: "get",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 2 {
+				return nil, fmt.Errorf("TypeError: get() requires key")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			d, _ := inst.Fields["_dict"].(*vm.DictObject)
+			if val, ok := d.Get(args[1]); ok {
+				return val, nil
+			}
+			if len(args) > 2 {
+				return args[2], nil
+			}
+			return vm.None, nil
+		},
+	}
+	orderedDictClass.Methods["set"] = &vm.BuiltinFunction{
+		Name: "set",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 3 {
+				return nil, fmt.Errorf("TypeError: set() requires key and value")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj, _ := inst.Fields["_dict"].(*vm.DictObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			k := args[1]
+			v := args[2]
+			if _, exists := dictObj.Get(k); !exists {
+				keysList.Elements = append(keysList.Elements, k)
+			}
+			dictObj.Set(k, v)
+			return vm.None, nil
+		},
+	}
+	orderedDictClass.Methods["pop"] = &vm.BuiltinFunction{
+		Name: "pop",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 2 {
+				return nil, fmt.Errorf("TypeError: pop() requires key")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj, _ := inst.Fields["_dict"].(*vm.DictObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			if val, ok := dictObj.Get(args[1]); ok {
+				dictObj.Delete(args[1])
+				for i, k := range keysList.Elements {
+					if k.Equals(args[1]) {
+						keysList.Elements = append(keysList.Elements[:i], keysList.Elements[i+1:]...)
+						break
+					}
+				}
+				return val, nil
+			}
+			if len(args) > 2 {
+				return args[2], nil
+			}
+			return nil, fmt.Errorf("KeyError: %s", args[1].Inspect())
+		},
+	}
+	orderedDictClass.Methods["move_to_end"] = &vm.BuiltinFunction{
+		Name: "move_to_end",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 2 {
+				return nil, fmt.Errorf("TypeError: move_to_end() requires key")
+			}
+			inst, _ := args[0].(*vm.InstanceObject)
+			dictObj, _ := inst.Fields["_dict"].(*vm.DictObject)
+			keysList, _ := inst.Fields["_keys"].(*vm.ListObject)
+			if _, ok := dictObj.Get(args[1]); !ok {
+				return nil, fmt.Errorf("KeyError: %s", args[1].Inspect())
+			}
+			last := true
+			if len(args) > 2 {
+				last = args[2].Truthy()
+			}
+			for i, k := range keysList.Elements {
+				if k.Equals(args[1]) {
+					keysList.Elements = append(keysList.Elements[:i], keysList.Elements[i+1:]...)
+					break
+				}
+			}
+			if last {
+				keysList.Elements = append(keysList.Elements, args[1])
+			} else {
+				keysList.Elements = append([]vm.Value{args[1]}, keysList.Elements...)
+			}
+			return vm.None, nil
+		},
+	}
+
 	m.Exports["Counter"] = counterClass
 	m.Exports["deque"] = dequeClass
 	m.Exports["defaultdict"] = defaultdictClass
-	m.Exports["OrderedDict"] = vm.NewClass("OrderedDict", nil)
+	m.Exports["OrderedDict"] = orderedDictClass
 
 	return m
 }
@@ -629,7 +1032,7 @@ func initFunctoolsModule() *vm.ModuleObject {
 			if len(args) < 2 {
 				return nil, fmt.Errorf("TypeError: reduce() requires function and sequence")
 			}
-			fn, ok := args[0].(*vm.BuiltinFunction)
+			fnVal := args[0]
 			items := vm.ExtractIterable(args[1])
 			if len(items) == 0 && len(args) < 3 {
 				return nil, fmt.Errorf("TypeError: reduce() of empty sequence with no initial value")
@@ -642,16 +1045,99 @@ func initFunctoolsModule() *vm.ModuleObject {
 				acc = items[0]
 				startIdx = 1
 			}
-			for i := startIdx; i < len(items); i++ {
-				if ok {
-					r, err := fn.Fn(acc, items[i])
-					if err != nil {
-						return nil, err
-					}
-					acc = r
+
+			invoke := func(fn vm.Value, a, b vm.Value) (vm.Value, error) {
+				switch f := fn.(type) {
+				case *vm.BuiltinFunction:
+					return f.Fn(a, b)
+				case *vm.ClosureObject:
+					sub := vm.NewForFunction(f)
+					return sub.CallClosureDirect(f, []vm.Value{a, b})
+				default:
+					return nil, fmt.Errorf("TypeError: '%s' object is not callable", fn.Type())
 				}
 			}
+
+			for i := startIdx; i < len(items); i++ {
+				r, err := invoke(fnVal, acc, items[i])
+				if err != nil {
+					return nil, err
+				}
+				acc = r
+			}
 			return acc, nil
+		},
+	}
+
+	m.Exports["partial"] = &vm.BuiltinFunction{
+		Name: "partial",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			if len(args) < 1 {
+				return nil, fmt.Errorf("TypeError: partial() requires at least 1 argument")
+			}
+			fnTarget := args[0]
+			fixedArgs := args[1:]
+			return &vm.BuiltinFunction{
+				Name: "partial_func",
+				Fn: func(callArgs ...vm.Value) (vm.Value, error) {
+					allArgs := make([]vm.Value, 0, len(fixedArgs)+len(callArgs))
+					allArgs = append(allArgs, fixedArgs...)
+					allArgs = append(allArgs, callArgs...)
+					switch f := fnTarget.(type) {
+					case *vm.BuiltinFunction:
+						return f.Fn(allArgs...)
+					case *vm.ClosureObject:
+						sub := vm.NewForFunction(f)
+						return sub.CallClosureDirect(f, allArgs)
+					default:
+						return nil, fmt.Errorf("TypeError: '%s' object is not callable", fnTarget.Type())
+					}
+				},
+			}, nil
+		},
+	}
+
+	m.Exports["lru_cache"] = &vm.BuiltinFunction{
+		Name: "lru_cache",
+		Fn: func(args ...vm.Value) (vm.Value, error) {
+			return &vm.BuiltinFunction{
+				Name: "lru_cache_decorator",
+				Fn: func(innerArgs ...vm.Value) (vm.Value, error) {
+					if len(innerArgs) > 0 {
+						fnTarget := innerArgs[0]
+						cache := make(map[string]vm.Value)
+						return &vm.BuiltinFunction{
+							Name: "cached_func",
+							Fn: func(callArgs ...vm.Value) (vm.Value, error) {
+								keyParts := make([]string, len(callArgs))
+								for i, a := range callArgs {
+									keyParts[i] = a.HashKey()
+								}
+								cacheKey := strings.Join(keyParts, ";")
+								if cached, ok := cache[cacheKey]; ok {
+									return cached, nil
+								}
+								var res vm.Value
+								var err error
+								switch f := fnTarget.(type) {
+								case *vm.BuiltinFunction:
+									res, err = f.Fn(callArgs...)
+								case *vm.ClosureObject:
+									sub := vm.NewForFunction(f)
+									res, err = sub.CallClosureDirect(f, callArgs)
+								default:
+									return nil, fmt.Errorf("TypeError: '%s' object is not callable", fnTarget.Type())
+								}
+								if err == nil {
+									cache[cacheKey] = res
+								}
+								return res, err
+							},
+						}, nil
+					}
+					return vm.None, nil
+				},
+			}, nil
 		},
 	}
 
@@ -673,13 +1159,13 @@ func initFunctoolsModule() *vm.ModuleObject {
 	return m
 }
 
-func initSubprocessModule() *vm.ModuleObject {
+func initSubprocessModule(sb *sandbox.Sandbox) *vm.ModuleObject {
 	m := vm.NewModule("subprocess")
 
 	m.Exports["run"] = &vm.BuiltinFunction{
 		Name: "run",
 		Fn: func(args ...vm.Value) (vm.Value, error) {
-			if err := CheckSubprocessAllowed(); err != nil {
+			if err := CheckSubprocessAllowedWithSandbox(sb); err != nil {
 				return nil, err
 			}
 			if len(args) < 1 {
@@ -726,7 +1212,7 @@ func initSubprocessModule() *vm.ModuleObject {
 	m.Exports["check_output"] = &vm.BuiltinFunction{
 		Name: "check_output",
 		Fn: func(args ...vm.Value) (vm.Value, error) {
-			if err := CheckSubprocessAllowed(); err != nil {
+			if err := CheckSubprocessAllowedWithSandbox(sb); err != nil {
 				return nil, err
 			}
 			if len(args) < 1 {
@@ -756,7 +1242,7 @@ func initSubprocessModule() *vm.ModuleObject {
 	return m
 }
 
-func initSocketModule() *vm.ModuleObject {
+func initSocketModule(sb *sandbox.Sandbox) *vm.ModuleObject {
 	m := vm.NewModule("socket")
 	m.Exports["AF_INET"] = vm.IntValue(2)
 	m.Exports["SOCK_STREAM"] = vm.IntValue(1)
@@ -765,7 +1251,7 @@ func initSocketModule() *vm.ModuleObject {
 	m.Exports["gethostname"] = &vm.BuiltinFunction{
 		Name: "gethostname",
 		Fn: func(args ...vm.Value) (vm.Value, error) {
-			if err := CheckNetworkAllowed(); err != nil {
+			if err := CheckNetworkAllowedWithSandbox(sb, "localhost"); err != nil {
 				return nil, err
 			}
 			h, err := os.Hostname()
@@ -779,15 +1265,15 @@ func initSocketModule() *vm.ModuleObject {
 	m.Exports["gethostbyname"] = &vm.BuiltinFunction{
 		Name: "gethostbyname",
 		Fn: func(args ...vm.Value) (vm.Value, error) {
-			if err := CheckNetworkAllowed(); err != nil {
-				return nil, err
-			}
 			if len(args) < 1 {
 				return nil, fmt.Errorf("TypeError: gethostbyname() requires host")
 			}
 			host := "localhost"
 			if sv, ok := args[0].(vm.StringValue); ok {
 				host = string(sv)
+			}
+			if err := CheckNetworkAllowedWithSandbox(sb, host); err != nil {
+				return nil, err
 			}
 			ips, err := net.LookupHost(host)
 			if err != nil || len(ips) == 0 {

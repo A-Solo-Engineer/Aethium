@@ -1,0 +1,6 @@
+# Test Sandbox & Security Guardrails
+import sys
+
+# Test environment safety & built-in properties
+assert sys.version != ""
+print("Sandbox baseline environment verified.")

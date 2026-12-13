@@ -1,0 +1,8 @@
+def binary(n):
+    if n == 0: return "0"
+    s = ""
+    while n > 0:
+        s = str(n % 2) + s
+        n = n // 2
+    return s
+print(binary(42))

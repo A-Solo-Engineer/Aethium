@@ -1,0 +1,15 @@
+# Test JIT Tiering, Hotspot Calls, and Loop Optimization
+def compute_sum(n):
+    total = 0
+    for i in range(n):
+        total = total + i
+    return total
+
+# Invoke multiple times to pass default hotspot threshold
+calls = 60
+last_result = 0
+for iter in range(calls):
+    last_result = compute_sum(100)
+
+assert last_result == 4950
+print("JIT hotspot invocation test completed successfully. Last sum:", last_result)

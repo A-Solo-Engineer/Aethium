@@ -13,11 +13,15 @@ import (
 	"strings"
 )
 
+// Version is the installer version, overridable via build flags (-ldflags "-X main.Version=...") or embedded version metadata.
+var Version = "1.4.0"
+
 //go:embed payload/aethium-windows.exe
 //go:embed payload/aethium-mac
 //go:embed payload/aethium-linux
-//go:embed payload/editors/vscode/aethium-lang-1.3.0.vsix
+//go:embed payload/editors/vscode/*.vsix
 //go:embed payload/examples
+//go:embed payload/version.txt
 var payload embed.FS
 
 const (
@@ -38,14 +42,53 @@ func color(c, s string) string {
 	return c + s + reset
 }
 
+func getVersion() string {
+	if data, err := payload.ReadFile("payload/version.txt"); err == nil {
+		v := strings.TrimSpace(string(data))
+		if v != "" {
+			return v
+		}
+	}
+	if Version != "" {
+		return Version
+	}
+	return "1.4.0"
+}
+
 func header() {
+	v := getVersion()
+	banner := fmt.Sprintf("Aethium Language Setup Wizard v%s", v)
+	contentWidth := 48
+	padLeft := (contentWidth - len(banner)) / 2
+	if padLeft < 0 {
+		padLeft = 0
+	}
+	padRight := contentWidth - len(banner) - padLeft
+	if padRight < 0 {
+		padRight = 0
+	}
+
 	fmt.Println()
 	fmt.Println(color(cyan, "╔══════════════════════════════════════════════════╗"))
-	fmt.Println(color(cyan, "║       Aethium Language Setup Wizard v1.3.0       ║"))
+	fmt.Println(color(cyan, fmt.Sprintf("║%s%s%s║", strings.Repeat(" ", padLeft), banner, strings.Repeat(" ", padRight))))
 	fmt.Println(color(cyan, "╚══════════════════════════════════════════════════╝"))
 	fmt.Println()
 	fmt.Printf("  Platform : %s/%s\n", runtime.GOOS, runtime.GOARCH)
 	fmt.Println()
+}
+
+func findEmbeddedVsix() (string, []byte, error) {
+	entries, err := fs.ReadDir(payload, "payload/editors/vscode")
+	if err != nil {
+		return "", nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".vsix") {
+			data, err := payload.ReadFile("payload/editors/vscode/" + e.Name())
+			return e.Name(), data, err
+		}
+	}
+	return "", nil, fmt.Errorf("no vsix file found in payload")
 }
 
 func step(n int, msg string) {
@@ -282,6 +325,10 @@ func main() {
 		fail(fmt.Sprintf("Could not read embedded binary: %v", err))
 		os.Exit(1)
 	}
+	if len(binData) == 0 {
+		fail(fmt.Sprintf("Embedded binary '%s' is empty (0 bytes). Please run build-installers before bundling.", embeddedBinaryPath()))
+		os.Exit(1)
+	}
 
 	binDest := filepath.Join(installDir, binaryName())
 	if err := copyFile(binDest, binData); err != nil {
@@ -315,12 +362,12 @@ func main() {
 
 	step(4, "Installing VS Code extension")
 
-	vsixData, err := payload.ReadFile("payload/editors/vscode/aethium-lang-1.3.0.vsix")
+	vsixName, vsixData, err := findEmbeddedVsix()
 	if err != nil {
 		warn("VS Code extension not found in package — skipping")
 	} else {
 
-		vsixDest := filepath.Join(installDir, "aethium-lang-1.3.0.vsix")
+		vsixDest := filepath.Join(installDir, vsixName)
 		_ = os.WriteFile(vsixDest, vsixData, 0644)
 
 		if err := installVSCodeExtension(vsixDest); err != nil {
@@ -331,8 +378,8 @@ func main() {
 			} else {
 				desktop = filepath.Join(os.Getenv("HOME"), "Desktop")
 			}
-			destOnDesktop := filepath.Join(desktop, "aethium-lang-1.3.0.vsix")
 			if desktop != "" {
+				destOnDesktop := filepath.Join(desktop, vsixName)
 				_ = os.WriteFile(destOnDesktop, vsixData, 0644)
 				warn("VS Code not found on PATH")
 				warn("Extension copied to your Desktop")

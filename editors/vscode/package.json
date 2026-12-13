@@ -1,8 +1,8 @@
 {
   "name": "aethium-lang",
   "displayName": "Aethium Language Support",
-  "description": "Rich language support, syntax highlighting, and snippets for Aethium (.aeth)",
-  "version": "1.3.0",
+  "description": "Rich language support for Aethium (.aeth): syntax highlighting, snippets, and a full language server (diagnostics, completion, go-to-definition, hover).",
+  "version": "1.4.0",
   "publisher": "aethium",
   "engines": {
     "vscode": "^1.75.0"
@@ -15,8 +15,14 @@
     "languages": [
       {
         "id": "aethium",
-        "aliases": ["Aethium", "aethium", "aeth"],
-        "extensions": [".aeth"],
+        "aliases": [
+          "Aethium",
+          "aethium",
+          "aeth"
+        ],
+        "extensions": [
+          ".aeth"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -26,6 +32,26 @@
         "scopeName": "source.aethium",
         "path": "./syntaxes/aethium.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Aethium",
+      "properties": {
+        "aethium.serverPath": {
+          "type": "string",
+          "default": "aethium",
+          "description": "Path to the Aethium executable used to launch the language server."
+        }
+      }
+    }
+  },
+  "activationEvents": [
+    "onLanguage:aethium"
+  ],
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "scripts": {
+    "package": "vsce package"
   }
 }

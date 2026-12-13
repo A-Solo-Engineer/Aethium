@@ -1,0 +1,20 @@
+{
+  "generated_at": "2026-11-23T10:08:00Z",
+  "go_version": "go1.22.12",
+  "entries_ns": {
+    "dictlist/interp": 398303726,
+    "dictlist/jit": 401160815,
+    "fib30/interp": 343788750,
+    "fib30/jit": 359772276,
+    "listcomp1M/interp": 351766741,
+    "listcomp1M/jit": 359015269,
+    "loop10M/interp": 4799238642,
+    "loop10M/jit": 585086946,
+    "oop100k/interp": 147758342,
+    "oop100k/jit": 152115735,
+    "prime200k/interp": 1242692713,
+    "prime200k/jit": 410649952,
+    "strings/interp": 19986356,
+    "strings/jit": 18885535
+  }
+}

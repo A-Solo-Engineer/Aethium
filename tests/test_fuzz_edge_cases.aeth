@@ -1,0 +1,34 @@
+# Fuzz and Boundary Condition Tests
+def test_deep_nested_expressions():
+    res = (((((((1 + 2) * 3) - 4) + 5) * 2) - 10) + 100)
+    assert res == 110, "Deep expression evaluation failed"
+
+def test_negative_indexing_and_slices():
+    lst = [10, 20, 30, 40, 50, 60]
+    assert lst[-1] == 60, "Negative index failed"
+    assert lst[-2] == 50, "Negative index -2 failed"
+    assert lst[1:4] == [20, 30, 40], "Slice failed"
+    assert lst[::2] == [10, 30, 50], "Step slice failed"
+    assert lst[::-1] == [60, 50, 40, 30, 20, 10], "Reverse slice failed"
+
+def test_string_unicode_and_escapes():
+    s = "Hello, 世界! \n\t\"quoted\""
+    assert "世界" in s, "Unicode substring search failed"
+    assert len("Aethium") == 7, "ASCII length failed"
+
+def test_exception_group_and_finally():
+    cleaned = False
+    try:
+        try:
+            x = 1 / 0
+        except ZeroDivisionError:
+            pass
+    finally:
+        cleaned = True
+    assert cleaned == True, "Finally block execution failed"
+
+test_deep_nested_expressions()
+test_negative_indexing_and_slices()
+test_string_unicode_and_escapes()
+test_exception_group_and_finally()
+print("Fuzz & Edge Case Tests Passed")

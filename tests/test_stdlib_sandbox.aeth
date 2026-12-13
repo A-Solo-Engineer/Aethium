@@ -1,0 +1,28 @@
+# Test stdlib and data structures
+import math
+import json
+
+def test_math():
+    assert math.sqrt(16.0) == 4.0, "Math sqrt failed"
+    assert math.floor(3.9) == 3, "Math floor failed"
+    assert math.ceil(3.1) == 4, "Math ceil failed"
+
+def test_json():
+    data = {"name": "Aethium", "version": "1.4.0", "fast": True}
+    encoded = json.dumps(data)
+    decoded = json.loads(encoded)
+    assert decoded["name"] == "Aethium", "JSON roundtrip failed"
+    assert decoded["fast"] == True, "JSON boolean failed"
+
+def test_list_and_dict():
+    lst = [10, 20, 30]
+    lst.append(40)
+    assert len(lst) == 4, "List append failed"
+    d = {"a": 1, "b": 2}
+    d["c"] = 3
+    assert len(d) == 3, "Dict assignment failed"
+
+test_math()
+test_json()
+test_list_and_dict()
+print("Stdlib & Data Structures Tests Passed")

@@ -3,10 +3,19 @@
 
 
 param(
-    [string]$Version = "1.3.0"
+    [string]$Version = "1.4.0"
 )
 
 $ErrorActionPreference = "Stop"
+
+function Assert-LastExitCode {
+    param([string]$StepDescription)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Build failed during step '$StepDescription' with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
+    }
+}
+
 $root      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installer = "$root\installer"
 $payload   = "$installer\payload"
@@ -33,6 +42,11 @@ foreach ($t in $targets) {
     $env:GOARCH = $t.ARCH
     Write-Host "  Building for $($t.OS)/$($t.ARCH)..." -NoNewline
     & go build -o $t.Out ./cmd/aethium
+    Assert-LastExitCode "Building runtime binary for $($t.OS)/$($t.ARCH)"
+    if (-not (Test-Path $t.Out) -or (Get-Item $t.Out).Length -eq 0) {
+        Write-Error "Runtime binary for $($t.OS)/$($t.ARCH) was not created or is empty"
+        exit 1
+    }
     Write-Host " Done" -ForegroundColor Green
 }
 
@@ -47,13 +61,17 @@ $vsix = "$root\editors\vscode\aethium-lang-$Version.vsix"
 if (-not (Test-Path $vsix)) {
     Write-Host "  Packaging VS Code extension..." -NoNewline
     Push-Location "$root\editors\vscode"
-    & vsce package --allow-missing-repository --out "aethium-lang-$Version.vsix" 2>&1 | Out-Null
+    & vsce package --allow-missing-repository --out "aethium-lang-$Version.vsix"
+    Assert-LastExitCode "Packaging VS Code extension"
     Pop-Location
     Write-Host " Done" -ForegroundColor Green
 }
 
 New-Item -ItemType Directory -Path "$payload\editors\vscode" -Force | Out-Null
 Copy-Item $vsix "$payload\editors\vscode\aethium-lang-$Version.vsix" -Force
+
+# Generate version metadata for payload
+Set-Content "$payload\version.txt" $Version -NoNewline
 
 if (Test-Path "$root\examples") {
     Copy-Item "$root\examples" "$payload\examples" -Recurse -Force
@@ -84,7 +102,8 @@ foreach ($t in $installerTargets) {
     $env:GOOS   = $t.OS
     $env:GOARCH = $t.ARCH
     Write-Host "  Building installer for $($t.OS)/$($t.ARCH)..." -NoNewline
-    & go build -o $t.Out .
+    & go build -ldflags "-X main.Version=$Version" -o $t.Out .
+    Assert-LastExitCode "Building installer for $($t.OS)/$($t.ARCH)"
     Write-Host " Done" -ForegroundColor Green
 }
 

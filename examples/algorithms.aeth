@@ -1,0 +1,33 @@
+# Classic Algorithms in Aethium: Quicksort & Binary Search
+
+def quicksort(arr):
+    if len(arr) <= 1:
+        return arr
+    pivot = arr[len(arr) // 2]
+    left = [x for x in arr if x < pivot]
+    middle = [x for x in arr if x == pivot]
+    right = [x for x in arr if x > pivot]
+    return quicksort(left) + middle + quicksort(right)
+
+def binary_search(arr, target):
+    low = 0
+    high = len(arr) - 1
+    while low <= high:
+        mid = (low + high) // 2
+        if arr[mid] == target:
+            return mid
+        elif arr[mid] < target:
+            low = mid + 1
+        else:
+            high = mid - 1
+    return -1
+
+numbers = [64, 34, 25, 12, 22, 11, 90, 88, 45, 50, 1]
+print("Original list:", numbers)
+
+sorted_nums = quicksort(numbers)
+print("Sorted list:  ", sorted_nums)
+
+target = 45
+idx = binary_search(sorted_nums, target)
+print(f"Target {target} found at index: {idx}")

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func GetBuiltins(machine *VM) []*BuiltinFunction {
@@ -32,6 +33,12 @@ func GetBuiltins(machine *VM) []*BuiltinFunction {
 	}
 	filterFn := func(args ...Value) (Value, error) {
 		return machine.builtinFilter(args...)
+	}
+	openFn := func(args ...Value) (Value, error) {
+		return machine.builtinOpen(args...)
+	}
+	hashFn := func(args ...Value) (Value, error) {
+		return machine.builtinHash(args...)
 	}
 
 	return []*BuiltinFunction{
@@ -70,10 +77,10 @@ func GetBuiltins(machine *VM) []*BuiltinFunction {
 		{Name: "oct", Fn: builtinOct},
 		{Name: "pow", Fn: builtinPow},
 		{Name: "id", Fn: builtinId},
-		{Name: "hash", Fn: builtinHash},
+		{Name: "hash", Fn: hashFn},
 		{Name: "input", Fn: builtinInput},
 		{Name: "exit", Fn: exitFn},
-		{Name: "open", Fn: builtinOpen},
+		{Name: "open", Fn: openFn},
 		{Name: "chan", Fn: builtinChan},
 		{Name: "spawn", Fn: builtinSpawn},
 		{Name: "time", Fn: builtinTime},
@@ -90,6 +97,8 @@ func GetBuiltins(machine *VM) []*BuiltinFunction {
 		{Name: "classmethod", Fn: builtinClassMethod},
 		{Name: "staticmethod", Fn: builtinStaticMethod},
 		{Name: "property", Fn: builtinProperty},
+		{Name: "dataclass", Fn: builtinDataclass},
+		{Name: "BaseException", Fn: builtinExceptionConstructor("BaseException")},
 		{Name: "Exception", Fn: builtinExceptionConstructor("Exception")},
 		{Name: "ValueError", Fn: builtinExceptionConstructor("ValueError")},
 		{Name: "TypeError", Fn: builtinExceptionConstructor("TypeError")},
@@ -100,8 +109,243 @@ func GetBuiltins(machine *VM) []*BuiltinFunction {
 		{Name: "RuntimeError", Fn: builtinExceptionConstructor("RuntimeError")},
 		{Name: "StopIteration", Fn: builtinExceptionConstructor("StopIteration")},
 		{Name: "AssertionError", Fn: builtinExceptionConstructor("AssertionError")},
+		{Name: "SyntaxError", Fn: builtinSyntaxErrorConstructor("SyntaxError")},
+		{Name: "ParseError", Fn: builtinSyntaxErrorConstructor("ParseError")},
+		{Name: "CompileError", Fn: builtinSyntaxErrorConstructor("CompileError")},
 		{Name: "ExceptionGroup", Fn: builtinExceptionGroupConstructor()},
 	}
+}
+
+func builtinSyntaxErrorConstructor(name string) func(args ...Value) (Value, error) {
+	return func(args ...Value) (Value, error) {
+		msg := ""
+		filename := ""
+		line := 0
+		column := 0
+		text := ""
+		if len(args) > 0 {
+			if sv, ok := args[0].(StringValue); ok {
+				msg = string(sv)
+			} else {
+				msg = args[0].Inspect()
+			}
+		}
+		if len(args) > 1 {
+			if tup, ok := args[1].(*TupleObject); ok {
+				if len(tup.Elements) > 0 {
+					if s, okS := tup.Elements[0].(StringValue); okS {
+						filename = string(s)
+					}
+				}
+				if len(tup.Elements) > 1 {
+					if n, okN := ToInt(tup.Elements[1]); okN {
+						line = int(n)
+					}
+				}
+				if len(tup.Elements) > 2 {
+					if n, okN := ToInt(tup.Elements[2]); okN {
+						column = int(n)
+					}
+				}
+				if len(tup.Elements) > 3 {
+					if s, okS := tup.Elements[3].(StringValue); okS {
+						text = string(s)
+					}
+				}
+			} else if s, okS := args[1].(StringValue); okS {
+				filename = string(s)
+			}
+		}
+		if len(args) > 2 && line == 0 {
+			if n, ok := ToInt(args[2]); ok {
+				line = int(n)
+			}
+		}
+		if len(args) > 3 && column == 0 {
+			if n, ok := ToInt(args[3]); ok {
+				column = int(n)
+			}
+		}
+		if len(args) > 4 && text == "" {
+			if s, ok := args[4].(StringValue); ok {
+				text = string(s)
+			}
+		}
+		return &ExceptionObject{
+			TypeStr:  name,
+			Message:  msg,
+			Filename: filename,
+			Line:     line,
+			Column:   column,
+			Text:     text,
+			Args:     args,
+		}, nil
+	}
+}
+
+func BuiltinDataclass(args ...Value) (Value, error) {
+	return builtinDataclass(args...)
+}
+
+func builtinDataclass(args ...Value) (Value, error) {
+	if len(args) == 0 {
+		return nil, fmt.Errorf("TypeError: dataclass() takes at least 1 argument")
+	}
+	cls, ok := args[0].(*ClassObject)
+	if !ok {
+		return &BuiltinFunction{
+			Name: "dataclass_decorator",
+			Fn: func(innerArgs ...Value) (Value, error) {
+				if len(innerArgs) > 0 {
+					return builtinDataclass(innerArgs[0])
+				}
+				return None, nil
+			},
+		}, nil
+	}
+
+	var fieldNames []string
+	for k, v := range cls.Methods {
+		if !strings.HasPrefix(k, "_") {
+			switch v.(type) {
+			case *ClosureObject, *BuiltinFunction, *ClassMethodObject, *StaticMethodObject, *PropertyObject:
+				// method, skip
+			default:
+				fieldNames = append(fieldNames, k)
+			}
+		}
+	}
+	for k := range cls.Static {
+		if !strings.HasPrefix(k, "_") {
+			found := false
+			for _, existing := range fieldNames {
+				if existing == k {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fieldNames = append(fieldNames, k)
+			}
+		}
+	}
+	for _, s := range cls.Slots {
+		if !strings.HasPrefix(s, "_") {
+			found := false
+			for _, existing := range fieldNames {
+				if existing == s {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fieldNames = append(fieldNames, s)
+			}
+		}
+	}
+	sort.Strings(fieldNames)
+
+	if _, ok := cls.Methods["__init__"]; !ok {
+		cls.Methods["__init__"] = &BuiltinFunction{
+			Name: "__init__",
+			Fn: func(initArgs ...Value) (Value, error) {
+				if len(initArgs) < 1 {
+					return nil, fmt.Errorf("TypeError: __init__() requires self")
+				}
+				inst, ok := initArgs[0].(*InstanceObject)
+				if !ok {
+					return nil, fmt.Errorf("TypeError: expected instance")
+				}
+				for _, f := range fieldNames {
+					if defVal, exists := cls.Methods[f]; exists {
+						inst.Fields[f] = defVal
+					} else if defVal, exists := cls.Static[f]; exists {
+						inst.Fields[f] = defVal
+					}
+				}
+				for i := 1; i < len(initArgs); i++ {
+					if i-1 < len(fieldNames) {
+						inst.Fields[fieldNames[i-1]] = initArgs[i]
+					}
+				}
+				return None, nil
+			},
+		}
+	}
+
+	if _, ok := cls.Methods["__repr__"]; !ok {
+		cls.Methods["__repr__"] = &BuiltinFunction{
+			Name: "__repr__",
+			Fn: func(reprArgs ...Value) (Value, error) {
+				if len(reprArgs) < 1 {
+					return StringValue(cls.Name + "()"), nil
+				}
+				inst, ok := reprArgs[0].(*InstanceObject)
+				if !ok {
+					return StringValue(cls.Name + "()"), nil
+				}
+				var parts []string
+				for _, f := range fieldNames {
+					val := inst.Fields[f]
+					if val == nil {
+						val = cls.Methods[f]
+					}
+					if val == nil {
+						val = cls.Static[f]
+					}
+					if val == nil {
+						val = None
+					}
+					parts = append(parts, fmt.Sprintf("%s=%s", f, val.Inspect()))
+				}
+				return StringValue(fmt.Sprintf("%s(%s)", cls.Name, strings.Join(parts, ", "))), nil
+			},
+		}
+	}
+
+	if _, ok := cls.Methods["__eq__"]; !ok {
+		cls.Methods["__eq__"] = &BuiltinFunction{
+			Name: "__eq__",
+			Fn: func(eqArgs ...Value) (Value, error) {
+				if len(eqArgs) < 2 {
+					return BoolValue(false), nil
+				}
+				inst1, ok1 := eqArgs[0].(*InstanceObject)
+				inst2, ok2 := eqArgs[1].(*InstanceObject)
+				if !ok1 || !ok2 || inst1.Class != inst2.Class {
+					return BoolValue(false), nil
+				}
+				for _, f := range fieldNames {
+					v1 := inst1.Fields[f]
+					v2 := inst2.Fields[f]
+					if v1 == nil {
+						v1 = cls.Methods[f]
+					}
+					if v1 == nil {
+						v1 = cls.Static[f]
+					}
+					if v1 == nil {
+						v1 = None
+					}
+					if v2 == nil {
+						v2 = cls.Methods[f]
+					}
+					if v2 == nil {
+						v2 = cls.Static[f]
+					}
+					if v2 == nil {
+						v2 = None
+					}
+					if !v1.Equals(v2) {
+						return BoolValue(false), nil
+					}
+				}
+				return BoolValue(true), nil
+			},
+		}
+	}
+
+	return cls, nil
 }
 
 func builtinExceptionConstructor(name string) func(args ...Value) (Value, error) {
@@ -142,7 +386,11 @@ func builtinExceptionGroupConstructor() func(args ...Value) (Value, error) {
 func (vm *VM) builtinPrint(args ...Value) (Value, error) {
 	var parts []string
 	for _, a := range args {
-		parts = append(parts, a.Inspect())
+		if inst, ok := a.(*InstanceObject); ok {
+			parts = append(parts, inst.Str())
+		} else {
+			parts = append(parts, a.Inspect())
+		}
 	}
 	fmt.Fprintln(vm.stdout, strings.Join(parts, " "))
 	return None, nil
@@ -219,6 +467,21 @@ func builtinLen(args ...Value) (Value, error) {
 			n = 0
 		}
 		return IntValue(n), nil
+	case *InstanceObject:
+		if m, ok := obj.Class.LookupMethod("__len__"); ok {
+			if b, okB := m.(*BuiltinFunction); okB {
+				return b.Fn(obj)
+			}
+			if cl, okCl := m.(*ClosureObject); okCl {
+				vmSub := obj.VM
+				if vmSub == nil {
+					vmSub = NewForFunction(cl)
+				} else {
+					vmSub = vmSub.subVM()
+				}
+				return vmSub.callClosureDirect(cl, []Value{obj})
+			}
+		}
 	}
 	return nil, fmt.Errorf("TypeError: object of type '%s' has no len()", args[0].Type())
 }
@@ -269,6 +532,9 @@ func builtinStr(args ...Value) (Value, error) {
 	}
 	if s, ok := args[0].(StringValue); ok {
 		return s, nil
+	}
+	if inst, ok := args[0].(*InstanceObject); ok {
+		return StringValue(inst.Str()), nil
 	}
 	return StringValue(args[0].Inspect()), nil
 }
@@ -660,34 +926,67 @@ func builtinIsInstance(args ...Value) (Value, error) {
 		return nil, fmt.Errorf("TypeError: isinstance() expected 2 arguments")
 	}
 	obj := args[0]
+	target := args[1]
 
-	if typesTuple, ok := args[1].(*TupleObject); ok {
+	if typesTuple, ok := target.(*TupleObject); ok {
 		for _, t := range typesTuple.Elements {
-			ok, _ := builtinIsInstance(obj, t)
-			if ok.(BoolValue) {
+			okRes, _ := builtinIsInstance(obj, t)
+			if okRes.(BoolValue) {
 				return BoolValue(true), nil
 			}
 		}
 		return BoolValue(false), nil
 	}
 
-	if cls, ok := args[1].(*ClassObject); ok {
+	typeName := ""
+	if tn, ok := target.(StringValue); ok {
+		typeName = string(tn)
+	} else if bf, ok := target.(*BuiltinFunction); ok {
+		typeName = bf.Name
+	}
+
+	if exc, ok := obj.(*ExceptionObject); ok {
+		if bf, okB := target.(*BuiltinFunction); okB {
+			if bf.Name == "Exception" || bf.Name == "BaseException" || bf.Name == exc.TypeStr {
+				return BoolValue(true), nil
+			}
+		}
+		if typeName == "Exception" || typeName == "BaseException" || typeName == exc.TypeStr {
+			return BoolValue(true), nil
+		}
+	}
+
+	if cls, ok := target.(*ClassObject); ok {
 		if inst, ok := obj.(*InstanceObject); ok {
 			return BoolValue(inst.Class.IsSubclassOf(cls)), nil
 		}
+		if c, ok := obj.(*ClassObject); ok {
+			return BoolValue(c.IsSubclassOf(cls)), nil
+		}
 		return BoolValue(false), nil
 	}
+	if tn, ok := target.(StringValue); ok {
+		typeName = string(tn)
+	} else if bf, ok := target.(*BuiltinFunction); ok {
+		typeName = bf.Name
+	}
 
-	if typeName, ok := args[1].(StringValue); ok {
-		switch string(typeName) {
+	if typeName != "" {
+		switch typeName {
 		case "int":
-			return BoolValue(obj.Type() == TypeInt), nil
+			return BoolValue(obj.Type() == TypeInt || obj.Type() == TypeBool), nil
 		case "float":
 			return BoolValue(obj.Type() == TypeFloat), nil
+		case "complex":
+			return BoolValue(obj.Type() == TypeComplex), nil
 		case "bool":
 			return BoolValue(obj.Type() == TypeBool), nil
 		case "str":
 			return BoolValue(obj.Type() == TypeString), nil
+		case "bytes":
+			return BoolValue(obj.Type() == TypeBytes), nil
+		case "bytearray":
+			return BoolValue(obj.Type() == TypeByteArray), nil
 		case "list":
 			return BoolValue(obj.Type() == TypeList), nil
 		case "tuple":
@@ -696,6 +995,20 @@ func builtinIsInstance(args ...Value) (Value, error) {
 			return BoolValue(obj.Type() == TypeDict), nil
 		case "set":
 			return BoolValue(obj.Type() == TypeSet), nil
+		case "frozenset":
+			return BoolValue(obj.Type() == TypeFrozenset), nil
+		case "range":
+			return BoolValue(obj.Type() == TypeRange), nil
+		case "function":
+			return BoolValue(obj.Type() == TypeFunction || obj.Type() == TypeClosure || obj.Type() == TypeBuiltin), nil
+		case "generator":
+			return BoolValue(obj.Type() == TypeGenerator), nil
+		case "type":
+			return BoolValue(obj.Type() == TypeClass), nil
+		case "object":
+			return BoolValue(true), nil
+		case "Exception", "BaseException":
+			return BoolValue(obj.Type() == TypeException || obj.Type() == TypeExceptionGroup), nil
 		case "NoneType":
 			_, isNone := obj.(NoneVal)
 			return BoolValue(isNone), nil
@@ -708,12 +1021,57 @@ func builtinIsSubclass(args ...Value) (Value, error) {
 	if len(args) != 2 {
 		return nil, fmt.Errorf("TypeError: issubclass() expected 2 arguments")
 	}
-	sub, ok1 := args[0].(*ClassObject)
-	sup, ok2 := args[1].(*ClassObject)
-	if !ok1 || !ok2 {
-		return nil, fmt.Errorf("TypeError: issubclass() arg must be a class")
+
+	subName := ""
+	if subCls, ok := args[0].(*ClassObject); ok {
+		subName = subCls.Name
+	} else if subBf, ok := args[0].(*BuiltinFunction); ok {
+		subName = subBf.Name
+	} else if subStr, ok := args[0].(StringValue); ok {
+		subName = string(subStr)
 	}
-	return BoolValue(sub.IsSubclassOf(sup)), nil
+
+	supName := ""
+	if supCls, ok := args[1].(*ClassObject); ok {
+		supName = supCls.Name
+	} else if supBf, ok := args[1].(*BuiltinFunction); ok {
+		supName = supBf.Name
+	} else if supStr, ok := args[1].(StringValue); ok {
+		supName = string(supStr)
+	}
+
+	if subCls, ok1 := args[0].(*ClassObject); ok1 {
+		if supCls, ok2 := args[1].(*ClassObject); ok2 {
+			return BoolValue(subCls.IsSubclassOf(supCls)), nil
+		}
+		if supName == "Exception" || supName == "BaseException" || supName == "object" {
+			for _, b := range subCls.MRO {
+				if b.Name == "Exception" || b.Name == "BaseException" || b.Name == "object" {
+					return BoolValue(true), nil
+				}
+			}
+			if supName == "object" {
+				return BoolValue(true), nil
+			}
+		}
+	}
+
+	if subName != "" && supName != "" {
+		if subName == supName || supName == "object" {
+			return BoolValue(true), nil
+		}
+		exceptionTypes := map[string]bool{
+			"Exception": true, "BaseException": true, "ValueError": true, "TypeError": true,
+			"KeyError": true, "IndexError": true, "AttributeError": true, "ZeroDivisionError": true,
+			"RuntimeError": true, "StopIteration": true, "AssertionError": true, "SyntaxError": true,
+			"ParseError": true, "CompileError": true, "ExceptionGroup": true,
+		}
+		if exceptionTypes[subName] && (supName == "Exception" || supName == "BaseException") {
+			return BoolValue(true), nil
+		}
+	}
+
+	return BoolValue(false), nil
 }
 
 func builtinRepr(args ...Value) (Value, error) {
@@ -818,16 +1176,44 @@ func builtinId(args ...Value) (Value, error) {
 	return StringValue(fmt.Sprintf("%p", &args[0])), nil
 }
 
-func builtinHash(args ...Value) (Value, error) {
+func (vm *VM) builtinHash(args ...Value) (Value, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("TypeError: hash() takes exactly one argument")
 	}
 
-	switch args[0].(type) {
-	case *ListObject, *DictObject, *SetObject:
-		return nil, fmt.Errorf("TypeError: unhashable type: '%s'", args[0].Type())
+	return vm.hashValue(args[0])
+}
+
+func (vm *VM) hashValue(val Value) (Value, error) {
+	switch obj := val.(type) {
+	case *ListObject, *DictObject, *SetObject, *ByteArrayObject:
+		return nil, fmt.Errorf("TypeError: unhashable type: '%s'", val.Type())
+	case *TupleObject:
+		var combined int64 = 0x345678
+		for i, el := range obj.Elements {
+			h, err := vm.hashValue(el)
+			if err != nil {
+				return nil, err
+			}
+			if hv, ok := h.(IntValue); ok {
+				combined = (combined ^ int64(hv)) * 1000003
+			} else {
+				combined = (combined ^ int64(i+1)) * 1000003
+			}
+		}
+		return IntValue(combined), nil
+	case *InstanceObject:
+		if m, ok := obj.Class.LookupMethod("__hash__"); ok {
+			if b, okB := m.(*BuiltinFunction); okB {
+				return b.Fn(obj)
+			}
+			if cl, okCl := m.(*ClosureObject); okCl {
+				sub := vm.subVM()
+				return sub.callClosureDirect(cl, []Value{obj})
+			}
+		}
 	}
-	key := args[0].HashKey()
+	key := val.HashKey()
 	var h int64
 	for i, c := range key {
 		h = h*31 + int64(c)*(int64(i)+1)
@@ -844,16 +1230,119 @@ func builtinInput(args ...Value) (Value, error) {
 	return StringValue(strings.TrimRight(text, "\r\n")), nil
 }
 
-func builtinOpen(args ...Value) (Value, error) {
+func (vm *VM) builtinOpen(args ...Value) (Value, error) {
 	if len(args) == 0 {
 		return nil, fmt.Errorf("TypeError: open() missing file path")
 	}
 	path := args[0].Inspect()
+	if strings.ContainsRune(path, 0) {
+		return nil, fmt.Errorf("PermissionError: path contains null byte")
+	}
+	mode := "r"
+	if len(args) > 1 {
+		mode = args[1].Inspect()
+	}
+	isWrite := strings.ContainsAny(mode, "wa+")
+	if vm.sandbox != nil {
+		if err := vm.sandbox.CheckPathAccess(path, isWrite); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, fmt.Errorf("PermissionError: filesystem access prohibited: missing sandbox security context")
+	}
+	if vm.fileAccessHook != nil {
+		if err := vm.fileAccessHook(path, isWrite); err != nil {
+			return nil, err
+		}
+	}
+	// The mode was previously ignored: open() always read the file and returned a
+	// string, so open(path, "w") could never write and failed on a new file.
+	// Return a file handle object that honours the requested mode.
+	d := NewDict()
+	closed := false
+
+	if isWrite {
+		flags := os.O_WRONLY | os.O_CREATE
+		if strings.Contains(mode, "a") {
+			flags |= os.O_APPEND
+		} else {
+			flags |= os.O_TRUNC
+		}
+		if strings.Contains(mode, "+") {
+			flags = os.O_RDWR | os.O_CREATE
+			if strings.Contains(mode, "a") {
+				flags |= os.O_APPEND
+			} else {
+				flags |= os.O_TRUNC
+			}
+		}
+		f, err := os.OpenFile(path, flags, 0o644)
+		if err != nil {
+			return nil, fmt.Errorf("IOError: %v", err)
+		}
+		d.Set(StringValue("write"), &BuiltinFunction{Name: "write", Fn: func(a ...Value) (Value, error) {
+			if closed {
+				return nil, fmt.Errorf("ValueError: I/O operation on closed file")
+			}
+			if len(a) == 0 {
+				return IntValue(0), nil
+			}
+			n, werr := f.WriteString(a[0].Inspect())
+			if werr != nil {
+				return nil, fmt.Errorf("IOError: %v", werr)
+			}
+			return IntValue(int64(n)), nil
+		}})
+		d.Set(StringValue("close"), &BuiltinFunction{Name: "close", Fn: func(a ...Value) (Value, error) {
+			if closed {
+				return None, nil
+			}
+			closed = true
+			if cerr := f.Close(); cerr != nil {
+				return nil, fmt.Errorf("IOError: %v", cerr)
+			}
+			return None, nil
+		}})
+		d.Set(StringValue("read"), &BuiltinFunction{Name: "read", Fn: func(a ...Value) (Value, error) {
+			if closed {
+				return nil, fmt.Errorf("ValueError: I/O operation on closed file")
+			}
+			b, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil, fmt.Errorf("IOError: %v", rerr)
+			}
+			return StringValue(string(b)), nil
+		}})
+		return d, nil
+	}
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("IOError: %v", err)
 	}
-	return StringValue(string(content)), nil
+	text := string(content)
+	d.Set(StringValue("read"), &BuiltinFunction{Name: "read", Fn: func(a ...Value) (Value, error) {
+		if closed {
+			return nil, fmt.Errorf("ValueError: I/O operation on closed file")
+		}
+		return StringValue(text), nil
+	}})
+	d.Set(StringValue("readlines"), &BuiltinFunction{Name: "readlines", Fn: func(a ...Value) (Value, error) {
+		if closed {
+			return nil, fmt.Errorf("ValueError: I/O operation on closed file")
+		}
+		lines := strings.Split(text, "\n")
+		vals := make([]Value, 0, len(lines))
+		for _, l := range lines {
+			vals = append(vals, StringValue(l+"\n"))
+		}
+		return NewList(vals...), nil
+	}})
+	d.Set(StringValue("close"), &BuiltinFunction{Name: "close", Fn: func(a ...Value) (Value, error) {
+		closed = true
+		return None, nil
+	}})
+	return d, nil
 }
 
 func builtinChan(args ...Value) (Value, error) {
@@ -938,12 +1427,12 @@ func builtinNext(args ...Value) (Value, error) {
 		}
 		return v, nil
 	case *GeneratorObject:
-		v, err := it.Resume(None)
-		if err != nil {
+		v, ok := it.Next()
+		if !ok {
 			if len(args) > 1 {
 				return args[1], nil
 			}
-			return nil, err
+			return nil, fmt.Errorf("StopIteration")
 		}
 		return v, nil
 	}
@@ -1092,6 +1581,16 @@ func ExtractIterable(v Value) []Value {
 		return obj.Items[obj.Index:]
 	case *RangeIterator:
 
+		var items []Value
+		for {
+			v, ok := obj.Next()
+			if !ok {
+				break
+			}
+			items = append(items, v)
+		}
+		return items
+	case *GeneratorObject:
 		var items []Value
 		for {
 			v, ok := obj.Next()
@@ -1423,16 +1922,186 @@ func callStringMethod(obj StringValue, name string, args []Value) (Value, error)
 		if sv, ok := args[0].(StringValue); ok {
 			target = string(sv)
 		}
-		return IntValue(int64(strings.Index(s, target))), nil
+		runes := []rune(s)
+		start := 0
+		end := len(runes)
+		if len(args) > 1 {
+			if v, ok := ToInt(args[1]); ok {
+				start = int(v)
+				if start < 0 {
+					start += len(runes)
+					if start < 0 {
+						start = 0
+					}
+				} else if start > len(runes) {
+					start = len(runes)
+				}
+			}
+		}
+		if len(args) > 2 {
+			if v, ok := ToInt(args[2]); ok {
+				end = int(v)
+				if end < 0 {
+					end += len(runes)
+					if end < 0 {
+						end = 0
+					}
+				} else if end > len(runes) {
+					end = len(runes)
+				}
+			}
+		}
+		if start > end {
+			return IntValue(-1), nil
+		}
+		subStr := string(runes[start:end])
+		byteIdx := strings.Index(subStr, target)
+		if byteIdx == -1 {
+			return IntValue(-1), nil
+		}
+		relRuneIdx := len([]rune(subStr[:byteIdx]))
+		return IntValue(int64(start + relRuneIdx)), nil
+	case "rfind":
+		if len(args) == 0 {
+			return nil, fmt.Errorf("TypeError: rfind() takes at least 1 argument")
+		}
+		target := args[0].Inspect()
+		if sv, ok := args[0].(StringValue); ok {
+			target = string(sv)
+		}
+		runes := []rune(s)
+		start := 0
+		end := len(runes)
+		if len(args) > 1 {
+			if v, ok := ToInt(args[1]); ok {
+				start = int(v)
+				if start < 0 {
+					start += len(runes)
+					if start < 0 {
+						start = 0
+					}
+				} else if start > len(runes) {
+					start = len(runes)
+				}
+			}
+		}
+		if len(args) > 2 {
+			if v, ok := ToInt(args[2]); ok {
+				end = int(v)
+				if end < 0 {
+					end += len(runes)
+					if end < 0 {
+						end = 0
+					}
+				} else if end > len(runes) {
+					end = len(runes)
+				}
+			}
+		}
+		if start > end {
+			return IntValue(-1), nil
+		}
+		subStr := string(runes[start:end])
+		byteIdx := strings.LastIndex(subStr, target)
+		if byteIdx == -1 {
+			return IntValue(-1), nil
+		}
+		relRuneIdx := len([]rune(subStr[:byteIdx]))
+		return IntValue(int64(start + relRuneIdx)), nil
 	case "index":
 		if len(args) == 0 {
 			return nil, fmt.Errorf("TypeError: index() takes at least 1 argument")
 		}
-		idx := strings.Index(s, args[0].Inspect())
-		if idx == -1 {
+		target := args[0].Inspect()
+		if sv, ok := args[0].(StringValue); ok {
+			target = string(sv)
+		}
+		runes := []rune(s)
+		start := 0
+		end := len(runes)
+		if len(args) > 1 {
+			if v, ok := ToInt(args[1]); ok {
+				start = int(v)
+				if start < 0 {
+					start += len(runes)
+					if start < 0 {
+						start = 0
+					}
+				} else if start > len(runes) {
+					start = len(runes)
+				}
+			}
+		}
+		if len(args) > 2 {
+			if v, ok := ToInt(args[2]); ok {
+				end = int(v)
+				if end < 0 {
+					end += len(runes)
+					if end < 0 {
+						end = 0
+					}
+				} else if end > len(runes) {
+					end = len(runes)
+				}
+			}
+		}
+		if start > end {
 			return nil, fmt.Errorf("ValueError: substring not found")
 		}
-		return IntValue(int64(idx)), nil
+		subStr := string(runes[start:end])
+		byteIdx := strings.Index(subStr, target)
+		if byteIdx == -1 {
+			return nil, fmt.Errorf("ValueError: substring not found")
+		}
+		relRuneIdx := len([]rune(subStr[:byteIdx]))
+		return IntValue(int64(start + relRuneIdx)), nil
+	case "rindex":
+		if len(args) == 0 {
+			return nil, fmt.Errorf("TypeError: rindex() takes at least 1 argument")
+		}
+		target := args[0].Inspect()
+		if sv, ok := args[0].(StringValue); ok {
+			target = string(sv)
+		}
+		runes := []rune(s)
+		start := 0
+		end := len(runes)
+		if len(args) > 1 {
+			if v, ok := ToInt(args[1]); ok {
+				start = int(v)
+				if start < 0 {
+					start += len(runes)
+					if start < 0 {
+						start = 0
+					}
+				} else if start > len(runes) {
+					start = len(runes)
+				}
+			}
+		}
+		if len(args) > 2 {
+			if v, ok := ToInt(args[2]); ok {
+				end = int(v)
+				if end < 0 {
+					end += len(runes)
+					if end < 0 {
+						end = 0
+					}
+				} else if end > len(runes) {
+					end = len(runes)
+				}
+			}
+		}
+		if start > end {
+			return nil, fmt.Errorf("ValueError: substring not found")
+		}
+		subStr := string(runes[start:end])
+		byteIdx := strings.LastIndex(subStr, target)
+		if byteIdx == -1 {
+			return nil, fmt.Errorf("ValueError: substring not found")
+		}
+		relRuneIdx := len([]rune(subStr[:byteIdx]))
+		return IntValue(int64(start + relRuneIdx)), nil
 	case "count":
 		if len(args) == 0 {
 			return nil, fmt.Errorf("TypeError: count() takes at least 1 argument")
@@ -1445,33 +2114,107 @@ func callStringMethod(obj StringValue, name string, args []Value) (Value, error)
 		}
 		return StringValue(result), nil
 	case "isdigit":
-		return BoolValue(len(s) > 0 && strings.TrimFunc(s, func(r rune) bool { return r >= '0' && r <= '9' }) == ""), nil
+		runes := []rune(s)
+		if len(runes) == 0 {
+			return BoolValue(false), nil
+		}
+		for _, r := range runes {
+			if !unicode.IsDigit(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(true), nil
+	case "isnumeric":
+		runes := []rune(s)
+		if len(runes) == 0 {
+			return BoolValue(false), nil
+		}
+		for _, r := range runes {
+			if !unicode.IsNumber(r) && !unicode.IsDigit(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(true), nil
 	case "isalpha":
-		return BoolValue(len(s) > 0 && strings.TrimFunc(s, func(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') }) == ""), nil
+		runes := []rune(s)
+		if len(runes) == 0 {
+			return BoolValue(false), nil
+		}
+		for _, r := range runes {
+			if !unicode.IsLetter(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(true), nil
 	case "isalnum":
-		return BoolValue(len(s) > 0 && strings.TrimFunc(s, func(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') }) == ""), nil
+		runes := []rune(s)
+		if len(runes) == 0 {
+			return BoolValue(false), nil
+		}
+		for _, r := range runes {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsNumber(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(true), nil
 	case "isspace":
-		return BoolValue(len(s) > 0 && strings.TrimSpace(s) == ""), nil
+		runes := []rune(s)
+		if len(runes) == 0 {
+			return BoolValue(false), nil
+		}
+		for _, r := range runes {
+			if !unicode.IsSpace(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(true), nil
 	case "isupper":
-		return BoolValue(len(s) > 0 && strings.ToUpper(s) == s && strings.ToLower(s) != s), nil
+		runes := []rune(s)
+		hasCased := false
+		for _, r := range runes {
+			if unicode.IsUpper(r) {
+				hasCased = true
+			} else if unicode.IsLower(r) || unicode.IsTitle(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(hasCased), nil
 	case "islower":
-		return BoolValue(len(s) > 0 && strings.ToLower(s) == s && strings.ToUpper(s) != s), nil
+		runes := []rune(s)
+		hasCased := false
+		for _, r := range runes {
+			if unicode.IsLower(r) {
+				hasCased = true
+			} else if unicode.IsUpper(r) || unicode.IsTitle(r) {
+				return BoolValue(false), nil
+			}
+		}
+		return BoolValue(hasCased), nil
 	case "title":
 		return StringValue(strings.Title(s)), nil
 	case "capitalize":
-		if len(s) == 0 {
+		runes := []rune(s)
+		if len(runes) == 0 {
 			return StringValue(""), nil
 		}
-		return StringValue(strings.ToUpper(s[:1]) + strings.ToLower(s[1:])), nil
+		first := unicode.ToUpper(runes[0])
+		rest := strings.ToLower(string(runes[1:]))
+		return StringValue(string(first) + rest), nil
 	case "zfill":
 		if len(args) != 1 {
 			return nil, fmt.Errorf("TypeError: zfill() takes one argument")
 		}
 		w, _ := ToInt(args[0])
-		if int64(len(s)) >= w {
+		runes := []rune(s)
+		runeLen := int64(len(runes))
+		if runeLen >= w {
 			return obj, nil
 		}
-		return StringValue(strings.Repeat("0", int(w)-len(s)) + s), nil
+		pad := int(w - runeLen)
+		if len(runes) > 0 && (runes[0] == '+' || runes[0] == '-') {
+			return StringValue(string(runes[:1]) + strings.Repeat("0", pad) + string(runes[1:])), nil
+		}
+		return StringValue(strings.Repeat("0", pad) + s), nil
 	case "center":
 		if len(args) == 0 {
 			return nil, fmt.Errorf("TypeError: center() requires width argument")
@@ -1480,14 +2223,63 @@ func callStringMethod(obj StringValue, name string, args []Value) (Value, error)
 		fill := " "
 		if len(args) > 1 {
 			fill = args[1].Inspect()
+			if sv, ok := args[1].(StringValue); ok {
+				fill = string(sv)
+			}
 		}
-		extra := int(w) - len(s)
+		if fill == "" {
+			fill = " "
+		}
+		runes := []rune(s)
+		extra := int(w) - len(runes)
 		if extra <= 0 {
 			return obj, nil
 		}
 		left := extra / 2
 		right := extra - left
 		return StringValue(strings.Repeat(fill, left) + s + strings.Repeat(fill, right)), nil
+	case "ljust":
+		if len(args) == 0 {
+			return nil, fmt.Errorf("TypeError: ljust() requires width argument")
+		}
+		w, _ := ToInt(args[0])
+		fill := " "
+		if len(args) > 1 {
+			fill = args[1].Inspect()
+			if sv, ok := args[1].(StringValue); ok {
+				fill = string(sv)
+			}
+		}
+		if fill == "" {
+			fill = " "
+		}
+		runes := []rune(s)
+		extra := int(w) - len(runes)
+		if extra <= 0 {
+			return obj, nil
+		}
+		return StringValue(s + strings.Repeat(fill, extra)), nil
+	case "rjust":
+		if len(args) == 0 {
+			return nil, fmt.Errorf("TypeError: rjust() requires width argument")
+		}
+		w, _ := ToInt(args[0])
+		fill := " "
+		if len(args) > 1 {
+			fill = args[1].Inspect()
+			if sv, ok := args[1].(StringValue); ok {
+				fill = string(sv)
+			}
+		}
+		if fill == "" {
+			fill = " "
+		}
+		runes := []rune(s)
+		extra := int(w) - len(runes)
+		if extra <= 0 {
+			return obj, nil
+		}
+		return StringValue(strings.Repeat(fill, extra) + s), nil
 	case "encode":
 		return StringValue(s), nil
 	}

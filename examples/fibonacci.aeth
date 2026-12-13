@@ -1,0 +1,7 @@
+a = 0
+b = 1
+out = []
+for i in range(10):
+    out.append(a)
+    a, b = b, a + b
+print(out)

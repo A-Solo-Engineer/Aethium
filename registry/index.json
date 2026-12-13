@@ -1,0 +1,9 @@
+{
+  "packages": {
+    "requests": {
+      "version": "1.0.0",
+      "url": "https://github.com/example/this_is_an_example_registry_index/archive/refs/tags/v1.0.0.zip",
+      "sha256": "abc123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
+}

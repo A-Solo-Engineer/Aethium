@@ -19,16 +19,67 @@ type CompilationScope struct {
 	previousInstruction EmittedInstruction
 	breakJumps          []int
 	continueJumps       []int
+	lineTable           map[int]int
 }
 
 type Compiler struct {
-	constants   []interface{}
-	names       []string
-	nameIndex   map[string]int
-	symbolTable *SymbolTable
-	scopes      []CompilationScope
-	scopeIndex  int
-	filename    string
+	constants         []interface{}
+	names             []string
+	nameIndex         map[string]int
+	symbolTable       *SymbolTable
+	scopes            []CompilationScope
+	scopeIndex        int
+	filename          string
+	OptimizationLevel int
+	// KeepLineInfo disables peephole optimization and preserves the line table
+	// so a debugger can map instruction offsets back to source lines.
+	KeepLineInfo bool
+	// currentLine is the source line of the statement being compiled. It is
+	// recorded into the function's LineTable on every emit so the debugger can
+	// map an instruction offset back to a source line.
+	currentLine int
+}
+
+type compLoopInfo struct {
+	loopStart     int
+	forIterPos    int
+	jumpCondFalse int
+}
+
+func (c *Compiler) compileComprehensionClauses(clauses []ast.ComprehensionClause, emitInner func() error) error {
+	loops := make([]compLoopInfo, len(clauses))
+
+	for i, cl := range clauses {
+		if err := c.Compile(cl.Iterable); err != nil {
+			return err
+		}
+		c.emit(bytecode.OpGetIter)
+		loops[i].loopStart = len(c.currentInstructions())
+		loops[i].forIterPos = c.emit(bytecode.OpForIter, 9999)
+
+		c.compileAssignTarget(cl.Target)
+
+		loops[i].jumpCondFalse = -1
+		if cl.Condition != nil {
+			if err := c.Compile(cl.Condition); err != nil {
+				return err
+			}
+			loops[i].jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
+		}
+	}
+
+	if err := emitInner(); err != nil {
+		return err
+	}
+
+	for i := len(clauses) - 1; i >= 0; i-- {
+		if loops[i].jumpCondFalse >= 0 {
+			c.changeOperand(loops[i].jumpCondFalse, len(c.currentInstructions()))
+		}
+		c.emit(bytecode.OpJump, loops[i].loopStart)
+		c.changeOperand(loops[i].forIterPos, len(c.currentInstructions()))
+	}
+	return nil
 }
 
 func NewCompiler() *Compiler {
@@ -91,8 +142,23 @@ func (c *Compiler) emit(op bytecode.Opcode, operands ...int) int {
 	ins := bytecode.Make(op, operands...)
 	pos := c.addInstruction(ins)
 
+	if c.currentLine > 0 {
+		scope := &c.scopes[c.scopeIndex]
+		if scope.lineTable == nil {
+			scope.lineTable = make(map[int]int)
+		}
+		scope.lineTable[pos] = c.currentLine
+	}
+
 	c.setLastInstruction(op, pos)
 	return pos
+}
+
+// SetLine records the source line of the statement about to be compiled.
+func (c *Compiler) SetLine(line int) {
+	if line > 0 {
+		c.currentLine = line
+	}
 }
 
 func (c *Compiler) addInstruction(ins []byte) int {
@@ -145,19 +211,62 @@ type Bytecode struct {
 	Instructions bytecode.Instructions
 	Constants    []interface{}
 	Names        []string
+	// LineTable maps a top-level instruction offset to its source line. It is
+	// only populated when KeepLineInfo is set, because peephole optimization
+	// rewrites offsets.
+	LineTable map[int]int
 }
 
 func (c *Compiler) Bytecode() *Bytecode {
+	ins := c.currentInstructions()
+	if c.KeepLineInfo {
+		// Optimization rewrites instruction offsets, which would invalidate the
+		// line table the debugger relies on. Debug builds keep the raw stream.
+		return &Bytecode{
+			Instructions: ins,
+			Constants:    c.constants,
+			Names:        c.names,
+			LineTable:    c.scopes[0].lineTable,
+		}
+	}
 	return &Bytecode{
-		Instructions: c.currentInstructions(),
+		Instructions: OptimizeBytecode(ins),
 		Constants:    c.constants,
 		Names:        c.names,
 	}
 }
 
+func (c *Compiler) SetOptimizationLevel(level int) {
+	c.OptimizationLevel = level
+}
+
 func (c *Compiler) Compile(node ast.Node) error {
+	// Record the source line of every statement so the emitted instructions can
+	// be mapped back to source for the debugger.
+	switch n := node.(type) {
+	case *ast.ExpressionStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.AssignStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.AnnAssignStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.ReturnStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.IfStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.WhileStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.ForInStatement:
+		c.SetLine(n.PosInfo.Line)
+	case *ast.ImportStatement:
+		c.SetLine(n.PosInfo.Line)
+	}
+
 	switch node := node.(type) {
 	case *ast.Program:
+		if c.OptimizationLevel > 0 {
+			node = OptimizeProgram(node, c.OptimizationLevel)
+		}
 		for _, s := range node.Statements {
 			err := c.Compile(s)
 			if err != nil {
@@ -170,6 +279,10 @@ func (c *Compiler) Compile(node ast.Node) error {
 			err := c.Compile(s)
 			if err != nil {
 				return err
+			}
+			if isTerminatingStatement(s) {
+				// Dead code elimination: eliminate subsequent unreachable statements in this block
+				break
 			}
 		}
 
@@ -220,10 +333,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 		c.emit(bytecode.OpDup)
 		if ident, ok := node.Target.(*ast.Identifier); ok {
-			symbol, ok := c.symbolTable.Resolve(ident.Value)
-			if !ok {
-				symbol = c.symbolTable.Define(ident.Value)
-			}
+			symbol := c.resolveOrDefine(ident.Value)
 			c.storeSymbol(symbol, ident.Value)
 		}
 
@@ -273,6 +383,10 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 
 	case *ast.UnaryExpression:
+		folded := FoldConstants(node)
+		if _, ok := folded.(*ast.UnaryExpression); !ok {
+			return c.Compile(folded)
+		}
 		err := c.Compile(node.Right)
 		if err != nil {
 			return err
@@ -291,6 +405,10 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 
 	case *ast.BinaryExpression:
+		folded := FoldConstants(node)
+		if _, ok := folded.(*ast.BinaryExpression); !ok {
+			return c.Compile(folded)
+		}
 		if node.Operator == "and" {
 			err := c.Compile(node.Left)
 			if err != nil {
@@ -490,7 +608,105 @@ func (c *Compiler) Compile(node ast.Node) error {
 		nameIdx := c.addName(node.Attribute)
 		c.emit(bytecode.OpGetAttr, nameIdx)
 
+	case *ast.AnnAssignStatement:
+		if node.Value != nil {
+			if err := c.Compile(node.Value); err != nil {
+				return err
+			}
+			c.compileAssignTarget(node.Target)
+		}
+		if ident, ok := node.Target.(*ast.Identifier); ok && node.Annotation != nil {
+			annSym, okSym := c.symbolTable.Resolve("__annotations__")
+			if !okSym {
+				annSym = c.symbolTable.Define("__annotations__")
+				c.emit(bytecode.OpBuildDict, 0)
+				c.storeSymbol(annSym, "__annotations__")
+			}
+			c.loadSymbol(annSym)
+			c.emit(bytecode.OpConstant, c.addConstant(ident.Value))
+			c.emit(bytecode.OpConstant, c.addConstant(node.Annotation.String()))
+			c.emit(bytecode.OpSetIndex)
+		}
+
 	case *ast.AssignStatement:
+		if node.IsChained {
+			// Evaluate value ONCE to preserve single-evaluation and identical object reference
+			if err := c.Compile(node.Value); err != nil {
+				return err
+			}
+			tmpName := fmt.Sprintf("__chain_tmp_%d", len(c.currentInstructions()))
+			tmpSym := c.symbolTable.Define(tmpName)
+			c.storeSymbol(tmpSym, tmpName)
+
+			for _, tgt := range node.Targets {
+				switch t := tgt.(type) {
+				case *ast.Identifier:
+					c.loadSymbol(tmpSym)
+					sym := c.resolveOrDefine(t.Value)
+					c.storeSymbol(sym, t.Value)
+				case *ast.AttributeExpression:
+					if err := c.Compile(t.Object); err != nil {
+						return err
+					}
+					c.loadSymbol(tmpSym)
+					nameIdx := c.addName(t.Attribute)
+					c.emit(bytecode.OpSetAttr, nameIdx)
+				case *ast.IndexExpression:
+					if err := c.Compile(t.Left); err != nil {
+						return err
+					}
+					if err := c.Compile(t.Index); err != nil {
+						return err
+					}
+					c.loadSymbol(tmpSym)
+					c.emit(bytecode.OpSetIndex)
+				case *ast.SliceExpression:
+					if err := c.Compile(t.Left); err != nil {
+						return err
+					}
+					if t.Start != nil {
+						if err := c.Compile(t.Start); err != nil {
+							return err
+						}
+					} else {
+						c.emit(bytecode.OpNone)
+					}
+					if t.End != nil {
+						if err := c.Compile(t.End); err != nil {
+							return err
+						}
+					} else {
+						c.emit(bytecode.OpNone)
+					}
+					if t.Step != nil {
+						if err := c.Compile(t.Step); err != nil {
+							return err
+						}
+					} else {
+						c.emit(bytecode.OpNone)
+					}
+					c.loadSymbol(tmpSym)
+					c.emit(bytecode.OpSetSlice)
+				case *ast.TupleLiteral:
+					c.loadSymbol(tmpSym)
+					c.emit(bytecode.OpUnpackSequence, len(t.Elements))
+					for _, el := range t.Elements {
+						c.compileAssignTarget(el)
+					}
+				case *ast.ListLiteral:
+					c.loadSymbol(tmpSym)
+					c.emit(bytecode.OpUnpackSequence, len(t.Elements))
+					for _, el := range t.Elements {
+						c.compileAssignTarget(el)
+					}
+				default:
+					if err := c.compileAssignToTarget(tgt, node.Value); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
 
 		if len(node.Targets) == 1 {
 			target := node.Targets[0]
@@ -517,10 +733,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 					baseOp := strings.TrimSuffix(node.Operator, "=")
 					c.emitAugmentedOp(baseOp)
 				}
-				symbol, ok := c.symbolTable.Resolve(tgt.Value)
-				if !ok {
-					symbol = c.symbolTable.Define(tgt.Value)
-				}
+				symbol := c.resolveOrDefine(tgt.Value)
 				c.storeSymbol(symbol, tgt.Value)
 
 			case *ast.AttributeExpression:
@@ -581,29 +794,65 @@ func (c *Compiler) Compile(node ast.Node) error {
 					return err
 				}
 				c.emit(bytecode.OpSetSlice)
+			case *ast.TupleLiteral:
+				if err := c.Compile(node.Value); err != nil {
+					return err
+				}
+				c.emit(bytecode.OpUnpackSequence, len(tgt.Elements))
+				for _, el := range tgt.Elements {
+					c.compileAssignTarget(el)
+				}
+			case *ast.ListLiteral:
+				if err := c.Compile(node.Value); err != nil {
+					return err
+				}
+				c.emit(bytecode.OpUnpackSequence, len(tgt.Elements))
+				for _, el := range tgt.Elements {
+					c.compileAssignTarget(el)
+				}
 			case *ast.IndexExpression:
-				err := c.Compile(tgt.Left)
-				if err != nil {
-					return err
-				}
-				err = c.Compile(tgt.Index)
-				if err != nil {
-					return err
-				}
 				if node.Operator == "=" {
-					err = c.Compile(node.Value)
-					if err != nil {
+					if err := c.Compile(tgt.Left); err != nil {
+						return err
+					}
+					if err := c.Compile(tgt.Index); err != nil {
+						return err
+					}
+					if err := c.Compile(node.Value); err != nil {
 						return err
 					}
 				} else {
-					c.emit(bytecode.OpDup)
+					if err := c.Compile(tgt.Left); err != nil {
+						return err
+					}
+					targetTmp := fmt.Sprintf("__idx_tgt_%d", len(c.currentInstructions()))
+					targetSym := c.symbolTable.Define(targetTmp)
+					c.storeSymbol(targetSym, targetTmp)
 
-					err = c.Compile(node.Value)
-					if err != nil {
+					if err := c.Compile(tgt.Index); err != nil {
+						return err
+					}
+					indexTmp := fmt.Sprintf("__idx_idx_%d", len(c.currentInstructions()))
+					indexSym := c.symbolTable.Define(indexTmp)
+					c.storeSymbol(indexSym, indexTmp)
+
+					c.loadSymbol(targetSym)
+					c.loadSymbol(indexSym)
+					c.emit(bytecode.OpGetIndex)
+
+					if err := c.Compile(node.Value); err != nil {
 						return err
 					}
 					baseOp := strings.TrimSuffix(node.Operator, "=")
 					c.emitAugmentedOp(baseOp)
+
+					resTmp := fmt.Sprintf("__idx_res_%d", len(c.currentInstructions()))
+					resSym := c.symbolTable.Define(resTmp)
+					c.storeSymbol(resSym, resTmp)
+
+					c.loadSymbol(targetSym)
+					c.loadSymbol(indexSym)
+					c.loadSymbol(resSym)
 				}
 				c.emit(bytecode.OpSetIndex)
 			}
@@ -640,6 +889,20 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 
 	case *ast.IfStatement:
+		foldedCond := FoldConstants(node.Condition)
+		if b, ok := foldedCond.(*ast.BoolLiteral); ok {
+			if b.Value {
+				// Condition is provably true: compile consequence, eliminate alternative and elifs
+				return c.Compile(node.Consequence)
+			} else if len(node.Elifs) == 0 {
+				// Condition is provably false with no elifs: compile alternative if present
+				if node.Alternative != nil {
+					return c.Compile(node.Alternative)
+				}
+				return nil
+			}
+		}
+
 		err := c.Compile(node.Condition)
 		if err != nil {
 			return err
@@ -813,14 +1076,43 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 		var endJumps []int
 		for _, caseClause := range node.Cases {
-			var nextCaseJump int = -1
+			var failJumps []int
 			if ident, ok := caseClause.Pattern.(*ast.Identifier); ok && (ident.Value == "_" || ident.Value == "case") {
-
 				if caseClause.Guard != nil {
 					if err := c.Compile(caseClause.Guard); err != nil {
 						return err
 					}
-					nextCaseJump = c.emit(bytecode.OpJumpIfFalse, 9999)
+					failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
+				}
+			} else if seqElements, hasWildcard := isSequenceWithWildcard(caseClause.Pattern); hasWildcard {
+				c.emit(bytecode.OpDup)
+				if sym, ok := c.symbolTable.Resolve("len"); ok {
+					c.loadSymbol(sym)
+				}
+				c.emit(bytecode.OpRot2)
+				c.emit(bytecode.OpCall, 1, 0)
+				c.emit(bytecode.OpConstant, c.addConstant(int64(len(seqElements))))
+				c.emit(bytecode.OpEqual)
+				failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
+
+				for idx, el := range seqElements {
+					if id, ok := el.(*ast.Identifier); ok && (id.Value == "_" || id.Value == "case") {
+						continue
+					}
+					c.emit(bytecode.OpDup)
+					c.emit(bytecode.OpConstant, c.addConstant(int64(idx)))
+					c.emit(bytecode.OpGetIndex)
+					if err := c.Compile(el); err != nil {
+						return err
+					}
+					c.emit(bytecode.OpEqual)
+					failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
+				}
+				if caseClause.Guard != nil {
+					if err := c.Compile(caseClause.Guard); err != nil {
+						return err
+					}
+					failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
 				}
 			} else {
 				c.emit(bytecode.OpDup)
@@ -828,21 +1120,20 @@ func (c *Compiler) Compile(node ast.Node) error {
 					return err
 				}
 				c.emit(bytecode.OpEqual)
-				nextCaseJump = c.emit(bytecode.OpJumpIfFalse, 9999)
+				failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
 				if caseClause.Guard != nil {
 					if err := c.Compile(caseClause.Guard); err != nil {
 						return err
 					}
-					guardJump := c.emit(bytecode.OpJumpIfFalse, 9999)
-					c.changeOperand(guardJump, nextCaseJump)
+					failJumps = append(failJumps, c.emit(bytecode.OpJumpIfFalse, 9999))
 				}
 			}
 			if err := c.Compile(caseClause.Body); err != nil {
 				return err
 			}
 			endJumps = append(endJumps, c.emit(bytecode.OpJump, 9999))
-			if nextCaseJump >= 0 {
-				c.changeOperand(nextCaseJump, len(c.currentInstructions()))
+			for _, fj := range failJumps {
+				c.changeOperand(fj, len(c.currentInstructions()))
 			}
 		}
 		c.emit(bytecode.OpPop)
@@ -870,6 +1161,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 		varArgName := ""
 		kwArgName := ""
 		positionalCount := 0
+		sawVarArg := false
 
 		for _, p := range node.Parameters {
 			c.symbolTable.Define(p.Name)
@@ -877,10 +1169,13 @@ func (c *Compiler) Compile(node ast.Node) error {
 			switch {
 			case p.IsVarArg:
 				varArgName = p.Name
+				sawVarArg = true
 			case p.IsKwArg:
 				kwArgName = p.Name
 			default:
-				positionalCount++
+				if !sawVarArg {
+					positionalCount++
+				}
 			}
 		}
 
@@ -900,8 +1195,17 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 
 		hasYield := containsYield(node.Body)
+		annotations := make(map[string]string)
+		for _, param := range node.Parameters {
+			if param.TypeHint != nil {
+				annotations[param.Name] = param.TypeHint.String()
+			}
+		}
+		if node.Returns != nil {
+			annotations["return"] = node.Returns.String()
+		}
 		compiledFn := &bytecode.CompiledFunction{
-			Instructions:  instructions,
+			Instructions:  OptimizeBytecode(instructions),
 			NumLocals:     numLocals,
 			NumParameters: positionalCount,
 			ParamNames:    paramNames,
@@ -909,9 +1213,14 @@ func (c *Compiler) Compile(node ast.Node) error {
 			VarArg:        varArgName,
 			KwArg:         kwArgName,
 			IsGenerator:   hasYield,
+			IsAsync:       node.IsAsync,
 			Name:          node.Name,
 			Doc:           node.Doc,
 			Filename:      c.filename,
+			Constants:     c.constants,
+			Names:         c.names,
+			Annotations:   annotations,
+			LineTable:     c.scopes[c.scopeIndex].lineTable,
 		}
 
 		fnIndex := c.addConstant(compiledFn)
@@ -925,10 +1234,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 			c.emit(bytecode.OpCall, 1, 0)
 		}
 
-		symbol, ok := c.symbolTable.Resolve(node.Name)
-		if !ok {
-			symbol = c.symbolTable.Define(node.Name)
-		}
+		symbol := c.resolveOrDefine(node.Name)
 		c.storeSymbol(symbol, node.Name)
 
 	case *ast.LambdaExpression:
@@ -947,16 +1253,20 @@ func (c *Compiler) Compile(node ast.Node) error {
 		varArgName := ""
 		kwArgName := ""
 		positionalCount := 0
+		sawVarArg := false
 		for _, p := range node.Parameters {
 			c.symbolTable.Define(p.Name)
 			paramNames = append(paramNames, p.Name)
 			switch {
 			case p.IsVarArg:
 				varArgName = p.Name
+				sawVarArg = true
 			case p.IsKwArg:
 				kwArgName = p.Name
 			default:
-				positionalCount++
+				if !sawVarArg {
+					positionalCount++
+				}
 			}
 		}
 		if err := c.Compile(node.Body); err != nil {
@@ -973,7 +1283,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 		}
 
 		compiledFn := &bytecode.CompiledFunction{
-			Instructions:  instructions,
+			Instructions:  OptimizeBytecode(instructions),
 			NumLocals:     numLocals,
 			NumParameters: positionalCount,
 			ParamNames:    paramNames,
@@ -982,6 +1292,8 @@ func (c *Compiler) Compile(node ast.Node) error {
 			KwArg:         kwArgName,
 			Name:          "<lambda>",
 			Filename:      c.filename,
+			Constants:     c.constants,
+			Names:         c.names,
 		}
 		fnIndex := c.addConstant(compiledFn)
 		c.emit(bytecode.OpClosure, fnIndex, len(freeSymbols))
@@ -1031,16 +1343,20 @@ func (c *Compiler) Compile(node ast.Node) error {
 			varArgName := ""
 			kwArgName := ""
 			positionalCount := 0
+			sawVarArg := false
 			for _, p := range fn.Parameters {
 				c.symbolTable.Define(p.Name)
 				paramNames = append(paramNames, p.Name)
 				switch {
 				case p.IsVarArg:
 					varArgName = p.Name
+					sawVarArg = true
 				case p.IsKwArg:
 					kwArgName = p.Name
 				default:
-					positionalCount++
+					if !sawVarArg {
+						positionalCount++
+					}
 				}
 			}
 			if err := c.Compile(fn.Body); err != nil {
@@ -1056,8 +1372,17 @@ func (c *Compiler) Compile(node ast.Node) error {
 			for _, s2 := range freeSymbols {
 				c.loadSymbol(s2)
 			}
+			fnAnnotations := make(map[string]string)
+			for _, param := range fn.Parameters {
+				if param.TypeHint != nil {
+					fnAnnotations[param.Name] = param.TypeHint.String()
+				}
+			}
+			if fn.Returns != nil {
+				fnAnnotations["return"] = fn.Returns.String()
+			}
 			compiledFn := &bytecode.CompiledFunction{
-				Instructions:  instructions,
+				Instructions:  OptimizeBytecode(instructions),
 				NumLocals:     numLocals,
 				NumParameters: positionalCount,
 				ParamNames:    paramNames,
@@ -1065,7 +1390,12 @@ func (c *Compiler) Compile(node ast.Node) error {
 				VarArg:        varArgName,
 				KwArg:         kwArgName,
 				Name:          fn.Name,
+				Doc:           fn.Doc,
 				Filename:      c.filename,
+				Constants:     c.constants,
+				Names:         c.names,
+				Annotations:   fnAnnotations,
+				LineTable:     c.scopes[c.scopeIndex].lineTable,
 			}
 			fnIndex := c.addConstant(compiledFn)
 			c.emit(bytecode.OpClosure, fnIndex, len(freeSymbols))
@@ -1092,34 +1422,88 @@ func (c *Compiler) Compile(node ast.Node) error {
 			c.emit(bytecode.OpCall, 1, 0)
 		}
 
-		symbol, ok := c.symbolTable.Resolve(node.Name)
-		if !ok {
-			symbol = c.symbolTable.Define(node.Name)
-		}
-		c.storeSymbol(symbol, node.Name)
+		symbolClass := c.resolveOrDefine(node.Name)
+		c.storeSymbol(symbolClass, node.Name)
 
 	case *ast.CallExpression:
+		hasStarred := false
+		for _, a := range node.Arguments {
+			if _, ok := a.(*ast.StarredExpression); ok {
+				hasStarred = true
+				break
+			}
+		}
+
 		if err := c.Compile(node.Function); err != nil {
 			return err
 		}
-		for _, a := range node.Arguments {
-			if err := c.Compile(a); err != nil {
-				return err
-			}
-		}
-		if len(node.Keywords) > 0 {
 
-			for _, kw := range node.Keywords {
-				keyIdx := c.addConstant(kw.Key)
-				c.emit(bytecode.OpConstant, keyIdx)
-				if err := c.Compile(kw.Value); err != nil {
+		if !hasStarred {
+			for _, a := range node.Arguments {
+				if err := c.Compile(a); err != nil {
 					return err
 				}
 			}
-			c.emit(bytecode.OpMakeKwargs, len(node.Keywords))
-			c.emit(bytecode.OpCallKw, len(node.Arguments), len(node.Keywords))
+			if len(node.Keywords) > 0 {
+				for _, kw := range node.Keywords {
+					if kw.IsDictUnpack {
+						c.emit(bytecode.OpNone)
+						if err := c.Compile(kw.Value); err != nil {
+							return err
+						}
+					} else {
+						keyIdx := c.addConstant(kw.Key)
+						c.emit(bytecode.OpConstant, keyIdx)
+						if err := c.Compile(kw.Value); err != nil {
+							return err
+						}
+					}
+				}
+				c.emit(bytecode.OpMakeKwargs, len(node.Keywords))
+				c.emit(bytecode.OpCallKw, len(node.Arguments), len(node.Keywords))
+			} else {
+				c.emit(bytecode.OpCall, len(node.Arguments), 0)
+			}
 		} else {
-			c.emit(bytecode.OpCall, len(node.Arguments), 0)
+			c.emit(bytecode.OpBuildList, 0)
+			for _, a := range node.Arguments {
+				if star, ok := a.(*ast.StarredExpression); ok {
+					if err := c.Compile(star.Value); err != nil {
+						return err
+					}
+					c.emit(bytecode.OpGetIter)
+					loopStart := len(c.currentInstructions())
+					forIterPos := c.emit(bytecode.OpForIter, 9999)
+					c.emit(bytecode.OpListAppend)
+					c.emit(bytecode.OpJump, loopStart)
+					c.changeOperand(forIterPos, len(c.currentInstructions()))
+				} else {
+					if err := c.Compile(a); err != nil {
+						return err
+					}
+					c.emit(bytecode.OpListAppend)
+				}
+			}
+			if len(node.Keywords) > 0 {
+				for _, kw := range node.Keywords {
+					if kw.IsDictUnpack {
+						c.emit(bytecode.OpNone)
+						if err := c.Compile(kw.Value); err != nil {
+							return err
+						}
+					} else {
+						keyIdx := c.addConstant(kw.Key)
+						c.emit(bytecode.OpConstant, keyIdx)
+						if err := c.Compile(kw.Value); err != nil {
+							return err
+						}
+					}
+				}
+				c.emit(bytecode.OpMakeKwargs, len(node.Keywords))
+				c.emit(bytecode.OpCallStar, 1)
+			} else {
+				c.emit(bytecode.OpCallStar, 0)
+			}
 		}
 
 	case *ast.ReturnStatement:
@@ -1132,93 +1516,141 @@ func (c *Compiler) Compile(node ast.Node) error {
 			c.emit(bytecode.OpReturnNone)
 		}
 
-	case *ast.ListComp:
-		c.emit(bytecode.OpBuildList, 0)
-		if err := c.Compile(node.Iterable); err != nil {
+	case *ast.GeneratorExp:
+		clauses := node.Clauses
+		if len(clauses) == 0 {
+			clauses = []ast.ComprehensionClause{{Target: node.Target, Iterable: node.Iterable, Condition: node.Condition}}
+		}
+		if err := c.Compile(clauses[0].Iterable); err != nil {
 			return err
 		}
+		c.enterScope()
+		c.symbolTable.Define(".0")
+		s, _ := c.symbolTable.Resolve(".0")
+		c.emit(bytecode.OpGetLocal, s.Index)
 		c.emit(bytecode.OpGetIter)
-		loopStart := len(c.currentInstructions())
-		forIterPos := c.emit(bytecode.OpForIter, 9999)
 
-		c.compileAssignTarget(node.Target)
-
-		jumpCondFalse := -1
-		if node.Condition != nil {
-			if err := c.Compile(node.Condition); err != nil {
+		loops := make([]compLoopInfo, len(clauses))
+		loops[0].loopStart = len(c.currentInstructions())
+		loops[0].forIterPos = c.emit(bytecode.OpForIter, 9999)
+		c.compileAssignTarget(clauses[0].Target)
+		loops[0].jumpCondFalse = -1
+		if clauses[0].Condition != nil {
+			if err := c.Compile(clauses[0].Condition); err != nil {
 				return err
 			}
-			jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
+			loops[0].jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
 		}
+
+		for i := 1; i < len(clauses); i++ {
+			if err := c.Compile(clauses[i].Iterable); err != nil {
+				return err
+			}
+			c.emit(bytecode.OpGetIter)
+			loops[i].loopStart = len(c.currentInstructions())
+			loops[i].forIterPos = c.emit(bytecode.OpForIter, 9999)
+			c.compileAssignTarget(clauses[i].Target)
+			loops[i].jumpCondFalse = -1
+			if clauses[i].Condition != nil {
+				if err := c.Compile(clauses[i].Condition); err != nil {
+					return err
+				}
+				loops[i].jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
+			}
+		}
+
 		if err := c.Compile(node.Element); err != nil {
 			return err
 		}
-		c.emit(bytecode.OpListAppend)
-		if jumpCondFalse >= 0 {
-			c.changeOperand(jumpCondFalse, len(c.currentInstructions()))
+		c.emit(bytecode.OpYield)
+		c.emit(bytecode.OpPop)
+
+		for i := len(clauses) - 1; i >= 0; i-- {
+			if loops[i].jumpCondFalse >= 0 {
+				c.changeOperand(loops[i].jumpCondFalse, len(c.currentInstructions()))
+			}
+			c.emit(bytecode.OpJump, loops[i].loopStart)
+			c.changeOperand(loops[i].forIterPos, len(c.currentInstructions()))
 		}
-		c.emit(bytecode.OpJump, loopStart)
-		c.changeOperand(forIterPos, len(c.currentInstructions()))
+		c.emit(bytecode.OpReturnNone)
+
+		freeSymbols := c.symbolTable.FreeSymbols
+		numLocals := c.symbolTable.numDefinitions
+		instructions := c.leaveScope()
+
+		for _, s := range freeSymbols {
+			c.loadSymbol(s)
+		}
+
+		compiledFn := &bytecode.CompiledFunction{
+			Instructions:  OptimizeBytecode(instructions),
+			NumLocals:     numLocals,
+			NumParameters: 1,
+			ParamNames:    []string{".0"},
+			DefaultCount:  0,
+			IsGenerator:   true,
+			Name:          "<genexpr>",
+			Doc:           "",
+			Filename:      c.filename,
+			Constants:     c.constants,
+			Names:         c.names,
+		}
+
+		fnIndex := c.addConstant(compiledFn)
+		c.emit(bytecode.OpClosure, fnIndex, len(freeSymbols))
+		c.emit(bytecode.OpRot2)
+		c.emit(bytecode.OpCall, 1, 0)
+
+	case *ast.ListComp:
+		clauses := node.Clauses
+		if len(clauses) == 0 {
+			clauses = []ast.ComprehensionClause{{Target: node.Target, Iterable: node.Iterable, Condition: node.Condition}}
+		}
+		c.emit(bytecode.OpBuildList, 0)
+		if err := c.compileComprehensionClauses(clauses, func() error {
+			if err := c.Compile(node.Element); err != nil {
+				return err
+			}
+			c.emit(bytecode.OpListAppend)
+			return nil
+		}); err != nil {
+			return err
+		}
 
 	case *ast.DictComp:
-		c.emit(bytecode.OpBuildDict, 0)
-		if err := c.Compile(node.Iterable); err != nil {
-			return err
+		clauses := node.Clauses
+		if len(clauses) == 0 {
+			clauses = []ast.ComprehensionClause{{Target: node.Target, Iterable: node.Iterable, Condition: node.Condition}}
 		}
-		c.emit(bytecode.OpGetIter)
-		loopStart := len(c.currentInstructions())
-		forIterPos := c.emit(bytecode.OpForIter, 9999)
-
-		c.compileAssignTarget(node.Target)
-
-		jumpCondFalse := -1
-		if node.Condition != nil {
-			if err := c.Compile(node.Condition); err != nil {
+		c.emit(bytecode.OpBuildDict, 0)
+		if err := c.compileComprehensionClauses(clauses, func() error {
+			if err := c.Compile(node.Key); err != nil {
 				return err
 			}
-			jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
-		}
-		if err := c.Compile(node.Key); err != nil {
+			if err := c.Compile(node.Value); err != nil {
+				return err
+			}
+			c.emit(bytecode.OpDictAdd)
+			return nil
+		}); err != nil {
 			return err
 		}
-		if err := c.Compile(node.Value); err != nil {
-			return err
-		}
-		c.emit(bytecode.OpDictAdd)
-		if jumpCondFalse >= 0 {
-			c.changeOperand(jumpCondFalse, len(c.currentInstructions()))
-		}
-		c.emit(bytecode.OpJump, loopStart)
-		c.changeOperand(forIterPos, len(c.currentInstructions()))
 
 	case *ast.SetComp:
-		c.emit(bytecode.OpBuildSet, 0)
-		if err := c.Compile(node.Iterable); err != nil {
-			return err
+		clauses := node.Clauses
+		if len(clauses) == 0 {
+			clauses = []ast.ComprehensionClause{{Target: node.Target, Iterable: node.Iterable, Condition: node.Condition}}
 		}
-		c.emit(bytecode.OpGetIter)
-		loopStart := len(c.currentInstructions())
-		forIterPos := c.emit(bytecode.OpForIter, 9999)
-
-		c.compileAssignTarget(node.Target)
-
-		jumpCondFalse := -1
-		if node.Condition != nil {
-			if err := c.Compile(node.Condition); err != nil {
+		c.emit(bytecode.OpBuildSet, 0)
+		if err := c.compileComprehensionClauses(clauses, func() error {
+			if err := c.Compile(node.Element); err != nil {
 				return err
 			}
-			jumpCondFalse = c.emit(bytecode.OpJumpIfFalse, 9999)
-		}
-		if err := c.Compile(node.Element); err != nil {
+			c.emit(bytecode.OpListAppend)
+			return nil
+		}); err != nil {
 			return err
 		}
-
-		c.emit(bytecode.OpListAppend)
-		if jumpCondFalse >= 0 {
-			c.changeOperand(jumpCondFalse, len(c.currentInstructions()))
-		}
-		c.emit(bytecode.OpJump, loopStart)
-		c.changeOperand(forIterPos, len(c.currentInstructions()))
 
 	case *ast.TryExceptStatement:
 
@@ -1255,10 +1687,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 			}
 
 			if handler.Alias != "" {
-				symbol, ok := c.symbolTable.Resolve(handler.Alias)
-				if !ok {
-					symbol = c.symbolTable.Define(handler.Alias)
-				}
+				symbol := c.resolveOrDefine(handler.Alias)
 				c.storeSymbol(symbol, handler.Alias)
 			} else {
 				c.emit(bytecode.OpPop)
@@ -1310,12 +1739,21 @@ func (c *Compiler) Compile(node ast.Node) error {
 			targetName := item.Name
 			if item.Alias != "" {
 				targetName = item.Alias
+				symbol := c.resolveOrDefine(targetName)
+				c.storeSymbol(symbol, targetName)
+			} else if strings.Contains(item.Name, ".") {
+				symbol := c.resolveOrDefine(item.Name)
+				c.storeSymbol(symbol, item.Name)
+
+				rootName := strings.Split(item.Name, ".")[0]
+				rootIdx := c.addName(rootName)
+				c.emit(bytecode.OpImport, rootIdx)
+				rootSymbol := c.resolveOrDefine(rootName)
+				c.storeSymbol(rootSymbol, rootName)
+			} else {
+				symbol := c.resolveOrDefine(targetName)
+				c.storeSymbol(symbol, targetName)
 			}
-			symbol, ok := c.symbolTable.Resolve(targetName)
-			if !ok {
-				symbol = c.symbolTable.Define(targetName)
-			}
-			c.storeSymbol(symbol, targetName)
 		}
 
 	case *ast.FromImportStatement:
@@ -1329,10 +1767,7 @@ func (c *Compiler) Compile(node ast.Node) error {
 			if item.Alias != "" {
 				targetName = item.Alias
 			}
-			symbol, ok := c.symbolTable.Resolve(targetName)
-			if !ok {
-				symbol = c.symbolTable.Define(targetName)
-			}
+			symbol := c.resolveOrDefine(targetName)
 			c.storeSymbol(symbol, targetName)
 		}
 		c.emit(bytecode.OpPop)
@@ -1368,26 +1803,128 @@ func posOf(n ast.Node) string {
 func (c *Compiler) compileAssignTarget(target ast.Expression) {
 	switch t := target.(type) {
 	case *ast.Identifier:
-		symbol, ok := c.symbolTable.Resolve(t.Value)
-		if !ok {
-			symbol = c.symbolTable.Define(t.Value)
-		}
+		symbol := c.resolveOrDefine(t.Value)
 		c.storeSymbol(symbol, t.Value)
 	case *ast.TupleLiteral:
 		c.emit(bytecode.OpUnpackSequence, len(t.Elements))
 		for _, el := range t.Elements {
 			c.compileAssignTarget(el)
 		}
+	case *ast.ListLiteral:
+		c.emit(bytecode.OpUnpackSequence, len(t.Elements))
+		for _, el := range t.Elements {
+			c.compileAssignTarget(el)
+		}
+	case *ast.IndexExpression:
+		tmpName := fmt.Sprintf("__unpack_tmp_%d", len(c.currentInstructions()))
+		tmpSym := c.symbolTable.Define(tmpName)
+		c.storeSymbol(tmpSym, tmpName)
+		_ = c.Compile(t.Left)
+		_ = c.Compile(t.Index)
+		c.loadSymbol(tmpSym)
+		c.emit(bytecode.OpSetIndex)
+	case *ast.AttributeExpression:
+		tmpName := fmt.Sprintf("__unpack_tmp_%d", len(c.currentInstructions()))
+		tmpSym := c.symbolTable.Define(tmpName)
+		c.storeSymbol(tmpSym, tmpName)
+		_ = c.Compile(t.Object)
+		c.loadSymbol(tmpSym)
+		nameIdx := c.addName(t.Attribute)
+		c.emit(bytecode.OpSetAttr, nameIdx)
+	case *ast.SliceExpression:
+		tmpName := fmt.Sprintf("__unpack_tmp_%d", len(c.currentInstructions()))
+		tmpSym := c.symbolTable.Define(tmpName)
+		c.storeSymbol(tmpSym, tmpName)
+		_ = c.Compile(t.Left)
+		if t.Start != nil {
+			_ = c.Compile(t.Start)
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		if t.End != nil {
+			_ = c.Compile(t.End)
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		if t.Step != nil {
+			_ = c.Compile(t.Step)
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		c.loadSymbol(tmpSym)
+		c.emit(bytecode.OpSetSlice)
 	default:
-
 		if ident, ok := target.(*ast.Identifier); ok {
-			symbol, found := c.symbolTable.Resolve(ident.Value)
-			if !found {
-				symbol = c.symbolTable.Define(ident.Value)
-			}
+			symbol := c.resolveOrDefine(ident.Value)
 			c.storeSymbol(symbol, ident.Value)
 		}
 	}
+}
+
+func (c *Compiler) compileAssignToTarget(tgt ast.Expression, val ast.Expression) error {
+	switch t := tgt.(type) {
+	case *ast.Identifier:
+		if err := c.Compile(val); err != nil {
+			return err
+		}
+		symbol := c.resolveOrDefine(t.Value)
+		c.storeSymbol(symbol, t.Value)
+	case *ast.AttributeExpression:
+		if err := c.Compile(t.Object); err != nil {
+			return err
+		}
+		if err := c.Compile(val); err != nil {
+			return err
+		}
+		nameIdx := c.addName(t.Attribute)
+		c.emit(bytecode.OpSetAttr, nameIdx)
+	case *ast.IndexExpression:
+		if err := c.Compile(t.Left); err != nil {
+			return err
+		}
+		if err := c.Compile(t.Index); err != nil {
+			return err
+		}
+		if err := c.Compile(val); err != nil {
+			return err
+		}
+		c.emit(bytecode.OpSetIndex)
+	case *ast.SliceExpression:
+		if err := c.Compile(t.Left); err != nil {
+			return err
+		}
+		if t.Start != nil {
+			if err := c.Compile(t.Start); err != nil {
+				return err
+			}
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		if t.End != nil {
+			if err := c.Compile(t.End); err != nil {
+				return err
+			}
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		if t.Step != nil {
+			if err := c.Compile(t.Step); err != nil {
+				return err
+			}
+		} else {
+			c.emit(bytecode.OpNone)
+		}
+		if err := c.Compile(val); err != nil {
+			return err
+		}
+		c.emit(bytecode.OpSetSlice)
+	default:
+		if err := c.Compile(val); err != nil {
+			return err
+		}
+		c.compileAssignTarget(tgt)
+	}
+	return nil
 }
 
 func (c *Compiler) emitAugmentedOp(op string) {
@@ -1419,6 +1956,16 @@ func (c *Compiler) emitAugmentedOp(op string) {
 	}
 }
 
+func (c *Compiler) resolveOrDefine(name string) Symbol {
+	if c.symbolTable.globalForced[name] {
+		return c.symbolTable.Define(name)
+	}
+	if sym, ok := c.symbolTable.store[name]; ok && sym.Scope != BuiltinScope {
+		return sym
+	}
+	return c.symbolTable.Define(name)
+}
+
 func (c *Compiler) loadSymbol(s Symbol) {
 	switch s.Scope {
 	case GlobalScope:
@@ -1447,6 +1994,18 @@ func (c *Compiler) storeSymbol(s Symbol, name string) {
 	default:
 		nameIdx := c.addName(name)
 		c.emit(bytecode.OpSetGlobal, nameIdx)
+	}
+}
+
+func isTerminatingStatement(stmt ast.Statement) bool {
+	if stmt == nil {
+		return false
+	}
+	switch stmt.(type) {
+	case *ast.ReturnStatement, *ast.BreakStatement, *ast.ContinueStatement, *ast.RaiseStatement:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1546,4 +2105,27 @@ func (c *Compiler) lastInstructionIs(op bytecode.Opcode) bool {
 		return false
 	}
 	return c.scopes[c.scopeIndex].lastInstruction.Opcode == op
+}
+
+func isSequenceWithWildcard(pattern ast.Expression) ([]ast.Expression, bool) {
+	var elements []ast.Expression
+	switch p := pattern.(type) {
+	case *ast.TupleLiteral:
+		elements = p.Elements
+	case *ast.ListLiteral:
+		elements = p.Elements
+	default:
+		return nil, false
+	}
+	hasWildcard := false
+	for _, el := range elements {
+		if id, ok := el.(*ast.Identifier); ok && (id.Value == "_" || id.Value == "case") {
+			hasWildcard = true
+			break
+		}
+	}
+	if hasWildcard {
+		return elements, true
+	}
+	return nil, false
 }

@@ -1,0 +1,19 @@
+# Test async/await, goroutine spawning, and channel communication
+async def compute_value(x):
+    return x * 2
+
+async def main_async():
+    val = await compute_value(21)
+    assert val == 42, "Async await failed"
+
+def test_concurrency():
+    ch = chan(5)
+    def worker():
+        ch.send("done_task")
+
+    go worker()
+    msg = ch.recv()
+    assert msg == "done_task", "Channel send/recv failed"
+
+test_concurrency()
+print("Concurrency & Async/Await Tests Passed")

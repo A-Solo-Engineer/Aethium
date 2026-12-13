@@ -74,10 +74,11 @@ func (es *ExpressionStatement) String() string {
 }
 
 type AssignStatement struct {
-	PosInfo  token.Pos
-	Operator string 
-	Targets  []Expression
-	Value    Expression
+	PosInfo   token.Pos
+	Operator  string
+	Targets   []Expression
+	Value     Expression
+	IsChained bool
 }
 
 func (as *AssignStatement) Pos() token.Pos { return as.PosInfo }
@@ -90,13 +91,30 @@ func (as *AssignStatement) String() string {
 	return fmt.Sprintf("%s %s %s", strings.Join(tgts, ", "), as.Operator, as.Value.String())
 }
 
+type AnnAssignStatement struct {
+	PosInfo    token.Pos
+	Target     Expression
+	Annotation Expression
+	Value      Expression
+}
+
+func (aas *AnnAssignStatement) Pos() token.Pos { return aas.PosInfo }
+func (aas *AnnAssignStatement) statementNode() {}
+func (aas *AnnAssignStatement) String() string {
+	if aas.Value != nil {
+		return fmt.Sprintf("%s: %s = %s", aas.Target.String(), aas.Annotation.String(), aas.Value.String())
+	}
+	return fmt.Sprintf("%s: %s", aas.Target.String(), aas.Annotation.String())
+}
+
 type ReturnStatement struct {
 	PosInfo token.Pos
 	Value   Expression
 }
 
-func (rs *ReturnStatement) Pos() token.Pos { return rs.PosInfo }
-func (rs *ReturnStatement) statementNode() {}
+func (rs *ReturnStatement) Pos() token.Pos          { return rs.PosInfo }
+func (rs *ReturnStatement) statementNode()          {}
+func (rs *ReturnStatement) ReturnValue() Expression { return rs.Value }
 func (rs *ReturnStatement) String() string {
 	if rs.Value != nil {
 		return fmt.Sprintf("return %s", rs.Value.String())
@@ -170,7 +188,7 @@ func (ws *WhileStatement) String() string {
 
 type ForInStatement struct {
 	PosInfo  token.Pos
-	Target   Expression 
+	Target   Expression
 	Iterable Expression
 	Body     *BlockStatement
 	ElseBody *BlockStatement
@@ -186,8 +204,8 @@ type Parameter struct {
 	Name         string
 	DefaultValue Expression
 	TypeHint     Expression
-	IsVarArg     bool 
-	IsKwArg      bool 
+	IsVarArg     bool
+	IsKwArg      bool
 }
 
 type FunctionDef struct {
@@ -219,6 +237,9 @@ func (fd *FunctionDef) String() string {
 	return fmt.Sprintf("def %s(%s):\n%s", fd.Name, strings.Join(params, ", "), fd.Body.String())
 }
 
+// FunctionStatement is an alias for FunctionDef for compatibility.
+type FunctionStatement = FunctionDef
+
 type ClassDef struct {
 	PosInfo    token.Pos
 	Name       string
@@ -241,7 +262,6 @@ func (cd *ClassDef) String() string {
 	}
 	return fmt.Sprintf("class %s%s:\n%s", cd.Name, baseStr, cd.Body.String())
 }
-
 
 type ImportAlias struct {
 	Name  string
@@ -267,7 +287,6 @@ func (is *ImportStatement) String() string {
 	return fmt.Sprintf("import %s", strings.Join(parts, ", "))
 }
 
-
 type FromImportStatement struct {
 	PosInfo token.Pos
 	Module  string
@@ -288,14 +307,12 @@ func (fis *FromImportStatement) String() string {
 	return fmt.Sprintf("from %s import %s", fis.Module, strings.Join(parts, ", "))
 }
 
-
 type ExceptHandler struct {
 	PosInfo   token.Pos
 	Exception Expression
 	Alias     string
 	Body      *BlockStatement
 }
-
 
 type TryExceptStatement struct {
 	PosInfo     token.Pos
@@ -326,11 +343,10 @@ func (ts *TryExceptStatement) String() string {
 	return sb.String()
 }
 
-
 type RaiseStatement struct {
 	PosInfo token.Pos
 	Value   Expression
-	Cause   Expression 
+	Cause   Expression
 }
 
 func (rs *RaiseStatement) Pos() token.Pos { return rs.PosInfo }
@@ -341,7 +357,6 @@ func (rs *RaiseStatement) String() string {
 	}
 	return "raise"
 }
-
 
 type AssertStatement struct {
 	PosInfo   token.Pos
@@ -358,7 +373,6 @@ func (as *AssertStatement) String() string {
 	return fmt.Sprintf("assert %s", as.Condition.String())
 }
 
-
 type GlobalStatement struct {
 	PosInfo token.Pos
 	Names   []string
@@ -369,7 +383,6 @@ func (gs *GlobalStatement) statementNode() {}
 func (gs *GlobalStatement) String() string {
 	return fmt.Sprintf("global %s", strings.Join(gs.Names, ", "))
 }
-
 
 type DeleteStatement struct {
 	PosInfo token.Pos
@@ -386,7 +399,6 @@ func (ds *DeleteStatement) String() string {
 	return fmt.Sprintf("del %s", strings.Join(parts, ", "))
 }
 
-
 type GoSpawnStatement struct {
 	PosInfo token.Pos
 	Call    *CallExpression
@@ -395,8 +407,6 @@ type GoSpawnStatement struct {
 func (gss *GoSpawnStatement) Pos() token.Pos { return gss.PosInfo }
 func (gss *GoSpawnStatement) statementNode() {}
 func (gss *GoSpawnStatement) String() string { return fmt.Sprintf("go %s", gss.Call.String()) }
-
-
 
 type IntegerLiteral struct {
 	PosInfo token.Pos
@@ -497,8 +507,9 @@ func (be *BinaryExpression) String() string {
 }
 
 type KeywordArgument struct {
-	Key   string
-	Value Expression
+	Key          string
+	Value        Expression
+	IsDictUnpack bool
 }
 
 type CallExpression struct {
@@ -517,7 +528,11 @@ func (ce *CallExpression) String() string {
 		args = append(args, a.String())
 	}
 	for _, kw := range ce.Keywords {
-		args = append(args, fmt.Sprintf("%s=%s", kw.Key, kw.Value.String()))
+		if kw.IsDictUnpack {
+			args = append(args, "**"+kw.Value.String())
+		} else {
+			args = append(args, fmt.Sprintf("%s=%s", kw.Key, kw.Value.String()))
+		}
 	}
 	return fmt.Sprintf("%s(%s)", ce.Function.String(), strings.Join(args, ", "))
 }
@@ -635,9 +650,16 @@ func (sl *SetLiteral) String() string {
 	return fmt.Sprintf("{%s}", strings.Join(els, ", "))
 }
 
+type ComprehensionClause struct {
+	Target    Expression
+	Iterable  Expression
+	Condition Expression
+}
+
 type ListComp struct {
 	PosInfo   token.Pos
 	Element   Expression
+	Clauses   []ComprehensionClause
 	Target    Expression
 	Iterable  Expression
 	Condition Expression
@@ -646,6 +668,23 @@ type ListComp struct {
 func (lc *ListComp) Pos() token.Pos  { return lc.PosInfo }
 func (lc *ListComp) expressionNode() {}
 func (lc *ListComp) String() string {
+	if len(lc.Clauses) > 0 {
+		var sb strings.Builder
+		sb.WriteString("[")
+		sb.WriteString(lc.Element.String())
+		for _, cl := range lc.Clauses {
+			sb.WriteString(" for ")
+			sb.WriteString(cl.Target.String())
+			sb.WriteString(" in ")
+			sb.WriteString(cl.Iterable.String())
+			if cl.Condition != nil {
+				sb.WriteString(" if ")
+				sb.WriteString(cl.Condition.String())
+			}
+		}
+		sb.WriteString("]")
+		return sb.String()
+	}
 	cond := ""
 	if lc.Condition != nil {
 		cond = " if " + lc.Condition.String()
@@ -657,6 +696,7 @@ type DictComp struct {
 	PosInfo   token.Pos
 	Key       Expression
 	Value     Expression
+	Clauses   []ComprehensionClause
 	Target    Expression
 	Iterable  Expression
 	Condition Expression
@@ -665,6 +705,25 @@ type DictComp struct {
 func (dc *DictComp) Pos() token.Pos  { return dc.PosInfo }
 func (dc *DictComp) expressionNode() {}
 func (dc *DictComp) String() string {
+	if len(dc.Clauses) > 0 {
+		var sb strings.Builder
+		sb.WriteString("{")
+		sb.WriteString(dc.Key.String())
+		sb.WriteString(": ")
+		sb.WriteString(dc.Value.String())
+		for _, cl := range dc.Clauses {
+			sb.WriteString(" for ")
+			sb.WriteString(cl.Target.String())
+			sb.WriteString(" in ")
+			sb.WriteString(cl.Iterable.String())
+			if cl.Condition != nil {
+				sb.WriteString(" if ")
+				sb.WriteString(cl.Condition.String())
+			}
+		}
+		sb.WriteString("}")
+		return sb.String()
+	}
 	cond := ""
 	if dc.Condition != nil {
 		cond = " if " + dc.Condition.String()
@@ -675,6 +734,7 @@ func (dc *DictComp) String() string {
 type SetComp struct {
 	PosInfo   token.Pos
 	Element   Expression
+	Clauses   []ComprehensionClause
 	Target    Expression
 	Iterable  Expression
 	Condition Expression
@@ -683,11 +743,64 @@ type SetComp struct {
 func (sc *SetComp) Pos() token.Pos  { return sc.PosInfo }
 func (sc *SetComp) expressionNode() {}
 func (sc *SetComp) String() string {
+	if len(sc.Clauses) > 0 {
+		var sb strings.Builder
+		sb.WriteString("{")
+		sb.WriteString(sc.Element.String())
+		for _, cl := range sc.Clauses {
+			sb.WriteString(" for ")
+			sb.WriteString(cl.Target.String())
+			sb.WriteString(" in ")
+			sb.WriteString(cl.Iterable.String())
+			if cl.Condition != nil {
+				sb.WriteString(" if ")
+				sb.WriteString(cl.Condition.String())
+			}
+		}
+		sb.WriteString("}")
+		return sb.String()
+	}
 	cond := ""
 	if sc.Condition != nil {
 		cond = " if " + sc.Condition.String()
 	}
 	return fmt.Sprintf("{%s for %s in %s%s}", sc.Element.String(), sc.Target.String(), sc.Iterable.String(), cond)
+}
+
+type GeneratorExp struct {
+	PosInfo   token.Pos
+	Element   Expression
+	Clauses   []ComprehensionClause
+	Target    Expression
+	Iterable  Expression
+	Condition Expression
+}
+
+func (ge *GeneratorExp) Pos() token.Pos  { return ge.PosInfo }
+func (ge *GeneratorExp) expressionNode() {}
+func (ge *GeneratorExp) String() string {
+	if len(ge.Clauses) > 0 {
+		var sb strings.Builder
+		sb.WriteString("(")
+		sb.WriteString(ge.Element.String())
+		for _, cl := range ge.Clauses {
+			sb.WriteString(" for ")
+			sb.WriteString(cl.Target.String())
+			sb.WriteString(" in ")
+			sb.WriteString(cl.Iterable.String())
+			if cl.Condition != nil {
+				sb.WriteString(" if ")
+				sb.WriteString(cl.Condition.String())
+			}
+		}
+		sb.WriteString(")")
+		return sb.String()
+	}
+	cond := ""
+	if ge.Condition != nil {
+		cond = " if " + ge.Condition.String()
+	}
+	return fmt.Sprintf("(%s for %s in %s%s)", ge.Element.String(), ge.Target.String(), ge.Iterable.String(), cond)
 }
 
 type LambdaExpression struct {
@@ -719,7 +832,6 @@ func (te *TernaryExpression) String() string {
 	return fmt.Sprintf("(%s if %s else %s)", te.Consequence.String(), te.Condition.String(), te.Alternative.String())
 }
 
-
 type ComplexLiteral struct {
 	PosInfo token.Pos
 	Real    float64
@@ -730,7 +842,6 @@ func (cl *ComplexLiteral) Pos() token.Pos  { return cl.PosInfo }
 func (cl *ComplexLiteral) expressionNode() {}
 func (cl *ComplexLiteral) String() string  { return fmt.Sprintf("(%g+%gj)", cl.Real, cl.Imag) }
 
-
 type BytesLiteral struct {
 	PosInfo token.Pos
 	Value   []byte
@@ -740,7 +851,6 @@ func (bl *BytesLiteral) Pos() token.Pos  { return bl.PosInfo }
 func (bl *BytesLiteral) expressionNode() {}
 func (bl *BytesLiteral) String() string  { return fmt.Sprintf("b%q", string(bl.Value)) }
 
-
 type EllipsisLiteral struct {
 	PosInfo token.Pos
 }
@@ -748,7 +858,6 @@ type EllipsisLiteral struct {
 func (el *EllipsisLiteral) Pos() token.Pos  { return el.PosInfo }
 func (el *EllipsisLiteral) expressionNode() {}
 func (el *EllipsisLiteral) String() string  { return "..." }
-
 
 type WalrusExpression struct {
 	PosInfo token.Pos
@@ -762,7 +871,6 @@ func (we *WalrusExpression) String() string {
 	return fmt.Sprintf("(%s := %s)", we.Target.String(), we.Value.String())
 }
 
-
 type StarredExpression struct {
 	PosInfo token.Pos
 	Value   Expression
@@ -771,7 +879,6 @@ type StarredExpression struct {
 func (se *StarredExpression) Pos() token.Pos  { return se.PosInfo }
 func (se *StarredExpression) expressionNode() {}
 func (se *StarredExpression) String() string  { return "*" + se.Value.String() }
-
 
 type YieldExpression struct {
 	PosInfo     token.Pos
@@ -791,7 +898,6 @@ func (ye *YieldExpression) String() string {
 	return "yield"
 }
 
-
 type AwaitExpression struct {
 	PosInfo token.Pos
 	Value   Expression
@@ -801,11 +907,10 @@ func (ae *AwaitExpression) Pos() token.Pos  { return ae.PosInfo }
 func (ae *AwaitExpression) expressionNode() {}
 func (ae *AwaitExpression) String() string  { return fmt.Sprintf("await %s", ae.Value.String()) }
 
-
 type MatchCase struct {
 	PosInfo token.Pos
 	Pattern Expression
-	Guard   Expression 
+	Guard   Expression
 	Body    *BlockStatement
 }
 

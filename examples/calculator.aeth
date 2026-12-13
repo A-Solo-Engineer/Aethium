@@ -23,7 +23,7 @@ print("Enter 'q' at any prompt to quit.\n")
 while True:
     operation = input("Choose an operation (+, -, *, /): ")
 
-    if operation == "q":
+    if operation == "q" or operation == "":
         print("Goodbye!")
         break
 
@@ -32,12 +32,12 @@ while True:
         continue
 
     first_input = input("Enter the first number: ")
-    if first_input == "q":
+    if first_input == "q" or first_input == "":
         print("Goodbye!")
         break
 
     second_input = input("Enter the second number: ")
-    if second_input == "q":
+    if second_input == "q" or second_input == "":
         print("Goodbye!")
         break
 

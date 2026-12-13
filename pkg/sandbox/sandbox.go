@@ -1,0 +1,384 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// SecurityPolicy defines the sandbox access control boundaries.
+type SecurityPolicy struct {
+	AllowFilesystem   bool
+	AllowedReadRoots  []string
+	AllowedWriteRoots []string
+	AllowEnv          bool
+	AllowedEnvVars    []string
+	AllowNetwork      bool
+	AllowedHosts      []string
+	AllowSubprocess   bool
+	MaxMemoryBytes    int64
+	MaxExecutionTime  time.Duration
+	MaxGoroutines     int
+}
+
+// DefaultStrictPolicy returns a hardened, zero-trust sandbox configuration.
+func DefaultStrictPolicy() *SecurityPolicy {
+	cwd, _ := os.Getwd()
+	return &SecurityPolicy{
+		AllowFilesystem:   false,
+		AllowedReadRoots:  []string{cwd},
+		AllowedWriteRoots: []string{},
+		AllowEnv:          false,
+		AllowedEnvVars:    []string{"PATH", "LANG", "TZ"},
+		AllowNetwork:      false,
+		AllowedHosts:      []string{},
+		AllowSubprocess:   false,
+		MaxMemoryBytes:    128 * 1024 * 1024, // 128MB
+		MaxExecutionTime:  10 * time.Second,
+		MaxGoroutines:     50,
+	}
+}
+
+// DefaultPermissivePolicy returns a standard developer mode policy.
+func DefaultPermissivePolicy() *SecurityPolicy {
+	return &SecurityPolicy{
+		AllowFilesystem:   true,
+		AllowedReadRoots:  []string{"/"},
+		AllowedWriteRoots: []string{"/"},
+		AllowEnv:          true,
+		AllowedEnvVars:    []string{"*"},
+		AllowNetwork:      true,
+		AllowedHosts:      []string{"*"},
+		AllowSubprocess:   true,
+		MaxMemoryBytes:    1024 * 1024 * 1024, // 1GB
+		MaxExecutionTime:  300 * time.Second,
+		MaxGoroutines:     1000,
+	}
+}
+
+// Clone creates a deep copy of the SecurityPolicy.
+func (p *SecurityPolicy) Clone() *SecurityPolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.AllowedReadRoots != nil {
+		cp.AllowedReadRoots = append([]string(nil), p.AllowedReadRoots...)
+	}
+	if p.AllowedWriteRoots != nil {
+		cp.AllowedWriteRoots = append([]string(nil), p.AllowedWriteRoots...)
+	}
+	if p.AllowedEnvVars != nil {
+		cp.AllowedEnvVars = append([]string(nil), p.AllowedEnvVars...)
+	}
+	if p.AllowedHosts != nil {
+		cp.AllowedHosts = append([]string(nil), p.AllowedHosts...)
+	}
+	return &cp
+}
+
+// SecurityError represents a structured sandbox security violation.
+type SecurityError struct {
+	Category string
+	Message  string
+}
+
+func (e *SecurityError) Error() string {
+	return fmt.Sprintf("PermissionError: SecurityError: [%s] %s", e.Category, e.Message)
+}
+
+// Sandbox enforces security constraints across runtime, stdlib, and FFI boundaries.
+type Sandbox struct {
+	mu             sync.RWMutex
+	Policy         *SecurityPolicy
+	ActiveRoutines int
+	StartTime      time.Time
+}
+
+// Clone creates a deep copy of the Sandbox.
+func (s *Sandbox) Clone() *Sandbox {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &Sandbox{
+		Policy:         s.Policy.Clone(),
+		ActiveRoutines: s.ActiveRoutines,
+		StartTime:      s.StartTime,
+	}
+}
+
+// NewSandbox creates a new security sandbox with the given policy.
+func NewSandbox(policy *SecurityPolicy) *Sandbox {
+	if policy == nil {
+		policy = DefaultPermissivePolicy()
+	}
+	return &Sandbox{
+		Policy:    policy,
+		StartTime: time.Now(),
+	}
+}
+
+// isSubPath checks whether target resides securely inside root directory without prefix escapes.
+func isSubPath(target, root string) bool {
+	// If target or root exists, evaluate symlinks to prevent symlink traversal
+	if realTarget, err := filepath.EvalSymlinks(target); err == nil {
+		target = realTarget
+	}
+	if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+		root = realRoot
+	}
+	absTarget, err := filepath.Abs(filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	absRoot, err := filepath.Abs(filepath.Clean(root))
+	if err != nil {
+		return false
+	}
+	if absRoot == "/" || absRoot == "*" {
+		return true
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+}
+
+// CheckFileRead validates that the target path is permitted for reading.
+func (s *Sandbox) CheckFileRead(path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if strings.ContainsRune(path, 0) || strings.Contains(path, "%00") || strings.Contains(path, "\\x00") {
+		return &SecurityError{Category: "filesystem", Message: "null byte detected in path"}
+	}
+
+	// Check for symlink recursion cycles (infinite recursive symlinks)
+	if err := checkSymlinkCycle(path); err != nil {
+		return err
+	}
+
+	if !s.Policy.AllowFilesystem && len(s.Policy.AllowedReadRoots) == 0 {
+		return &SecurityError{Category: "filesystem", Message: fmt.Sprintf("filesystem read access disabled: '%s'", path)}
+	}
+
+	for _, root := range s.Policy.AllowedReadRoots {
+		if root == "/" || root == "*" {
+			return nil
+		}
+		if isSubPath(path, root) {
+			return nil
+		}
+	}
+
+	if s.Policy.AllowFilesystem && len(s.Policy.AllowedReadRoots) == 0 {
+		return nil
+	}
+
+	return &SecurityError{Category: "filesystem", Message: fmt.Sprintf("path '%s' is outside allowed read roots", path)}
+}
+
+// CheckFileWrite validates that the target path is permitted for modification/writing.
+func (s *Sandbox) CheckFileWrite(path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if strings.ContainsRune(path, 0) || strings.Contains(path, "%00") || strings.Contains(path, "\\x00") {
+		return &SecurityError{Category: "filesystem", Message: "null byte detected in path"}
+	}
+
+	// Check for symlink recursion cycles (infinite recursive symlinks)
+	if err := checkSymlinkCycle(path); err != nil {
+		return err
+	}
+
+	if !s.Policy.AllowFilesystem || len(s.Policy.AllowedWriteRoots) == 0 {
+		return &SecurityError{Category: "filesystem", Message: fmt.Sprintf("filesystem write access disabled: '%s'", path)}
+	}
+
+	for _, root := range s.Policy.AllowedWriteRoots {
+		if root == "/" || root == "*" {
+			return nil
+		}
+		if isSubPath(path, root) {
+			return nil
+		}
+	}
+
+	return &SecurityError{Category: "filesystem", Message: fmt.Sprintf("path '%s' is outside allowed write roots", path)}
+}
+
+// checkSymlinkCycle returns an error if resolving symlinks encounters a cycle loop.
+func checkSymlinkCycle(path string) error {
+	_, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		errStr := strings.ToLower(err.Error())
+		if strings.Contains(errStr, "too many links") ||
+			strings.Contains(errStr, "too many levels of symbolic links") ||
+			strings.Contains(errStr, "symbolic link loop") ||
+			strings.Contains(errStr, "eloop") {
+			return &SecurityError{Category: "filesystem", Message: fmt.Sprintf("symlink recursion cycle detected: '%s'", path)}
+		}
+	}
+	return nil
+}
+
+// CheckPathAccess validates whether a path is allowed for read or write operations.
+func (s *Sandbox) CheckPathAccess(path string, write bool) error {
+	if write {
+		return s.CheckFileWrite(path)
+	}
+	return s.CheckFileRead(path)
+}
+
+// CheckEnvAccess validates environment variable read permissions.
+func (s *Sandbox) CheckEnvAccess(varName string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if !s.Policy.AllowEnv {
+		return &SecurityError{Category: "env", Message: fmt.Sprintf("environment variable access disabled: '%s'", varName)}
+	}
+
+	for _, allowed := range s.Policy.AllowedEnvVars {
+		if allowed == "*" || allowed == varName {
+			return nil
+		}
+	}
+
+	return &SecurityError{Category: "env", Message: fmt.Sprintf("access to environment variable '%s' denied by sandbox", varName)}
+}
+
+// CheckNetwork validates network connectivity permissions.
+func (s *Sandbox) CheckNetwork(targetHost string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if !s.Policy.AllowNetwork {
+		return &SecurityError{Category: "network", Message: fmt.Sprintf("network access disabled: connection to '%s' blocked", targetHost)}
+	}
+
+	// Strip port if present
+	host := targetHost
+	var portStr string
+	if h, p, err := net.SplitHostPort(targetHost); err == nil {
+		host = h
+		portStr = p
+	} else {
+		// Strip square brackets around IPv6 without port: "[::1]" -> "::1"
+		if strings.HasPrefix(targetHost, "[") && strings.HasSuffix(targetHost, "]") {
+			host = strings.Trim(targetHost, "[]")
+		}
+	}
+	host = strings.TrimSpace(strings.ToLower(host))
+	host = strings.Trim(host, "[]")
+
+	if portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return &SecurityError{Category: "network", Message: fmt.Sprintf("invalid port in target '%s'", targetHost)}
+		}
+	}
+
+	// Check IP address restrictions: loopback, link-local, cloud metadata
+	parsedIP := net.ParseIP(host)
+	if parsedIP != nil {
+		isRestricted := parsedIP.IsLoopback() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsLinkLocalMulticast() || isCloudMetadata(parsedIP)
+		if isRestricted {
+			isAllowed := false
+			for _, allowed := range s.Policy.AllowedHosts {
+				allowed = strings.TrimSpace(strings.ToLower(allowed))
+				if allowed == "*" || allowed == host || allowed == parsedIP.String() {
+					isAllowed = true
+					break
+				}
+			}
+			if !isAllowed {
+				return &SecurityError{Category: "network", Message: fmt.Sprintf("access to restricted loopback, link-local, or metadata IP '%s' blocked", targetHost)}
+			}
+		}
+	}
+
+	for _, allowed := range s.Policy.AllowedHosts {
+		allowed = strings.TrimSpace(strings.ToLower(allowed))
+		if allowed == "*" || allowed == host {
+			return nil
+		}
+		// Subdomain match: e.g. api.example.com allowed if example.com is allowed
+		if strings.HasSuffix(host, "."+allowed) {
+			return nil
+		}
+	}
+
+	return &SecurityError{Category: "network", Message: fmt.Sprintf("outbound connection to '%s' not in allowed hosts list", targetHost)}
+}
+
+func isCloudMetadata(ip net.IP) bool {
+	if ip4 := ip.To4(); ip4 != nil {
+		// 169.254.0.0/16 (AWS / GCP / Azure IMDS)
+		return ip4[0] == 169 && ip4[1] == 254
+	}
+	return false
+}
+
+// CheckSubprocess validates subprocess execution permission.
+func (s *Sandbox) CheckSubprocess() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if !s.Policy.AllowSubprocess {
+		return &SecurityError{Category: "subprocess", Message: "subprocess execution is prohibited in this sandbox"}
+	}
+	return nil
+}
+
+// RegisterGoroutine increments the active concurrency count, enforcing limits.
+func (s *Sandbox) RegisterGoroutine() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.Policy.MaxGoroutines > 0 && s.ActiveRoutines >= s.Policy.MaxGoroutines {
+		return &SecurityError{Category: "quota", Message: fmt.Sprintf("maximum concurrent goroutines limit (%d) reached", s.Policy.MaxGoroutines)}
+	}
+	s.ActiveRoutines++
+	return nil
+}
+
+// UnregisterGoroutine decrements the active concurrency count.
+func (s *Sandbox) UnregisterGoroutine() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ActiveRoutines > 0 {
+		s.ActiveRoutines--
+	}
+}
+
+type sandboxCtxKey struct{}
+
+// WithContext stores a Sandbox inside a context.Context.
+func WithContext(ctx context.Context, sb *Sandbox) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sandboxCtxKey{}, sb)
+}
+
+// FromContext extracts a Sandbox from a context.Context, or nil if not present.
+func FromContext(ctx context.Context) *Sandbox {
+	if ctx == nil {
+		return nil
+	}
+	if sb, ok := ctx.Value(sandboxCtxKey{}).(*Sandbox); ok {
+		return sb
+	}
+	return nil
+}

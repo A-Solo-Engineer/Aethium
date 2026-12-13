@@ -110,11 +110,11 @@ func (d *DictObject) Inspect() string {
 	for _, pair := range d.Pairs {
 		kStr := pair.Key.Inspect()
 		if s, ok := pair.Key.(StringValue); ok {
-			kStr = fmt.Sprintf("%q", string(s))
+			kStr = fmt.Sprintf("'%s'", strings.ReplaceAll(string(s), "'", "\\'"))
 		}
 		vStr := pair.Value.Inspect()
 		if s, ok := pair.Value.(StringValue); ok {
-			vStr = fmt.Sprintf("%q", string(s))
+			vStr = fmt.Sprintf("'%s'", strings.ReplaceAll(string(s), "'", "\\'"))
 		}
 		pairs = append(pairs, fmt.Sprintf("%s: %s", kStr, vStr))
 	}
@@ -141,7 +141,10 @@ func (d *DictObject) Get(key Value) (Value, bool) {
 	if !ok {
 		return nil, false
 	}
-	return pair.Value, true
+	if pair.Key == key || pair.Key.Equals(key) {
+		return pair.Value, true
+	}
+	return nil, false
 }
 
 func (d *DictObject) Set(key Value, val Value) {
@@ -240,7 +243,6 @@ func (b *ByteArrayObject) Extend(vals []byte)                     { b.Bytes = ap
 func (b *ByteArrayObject) Decode(encoding string) (string, error) { return string(b.Bytes), nil }
 func (b *ByteArrayObject) Hex() string                            { return hex.EncodeToString(b.Bytes) }
 
-
 type FrozensetObject struct {
 	Elements map[string]Value
 }
@@ -303,9 +305,8 @@ func (fs *FrozensetObject) HashKey() string {
 	return "frozenset:" + strings.Join(keys, ";")
 }
 
-
 type MemoryViewObject struct {
-	Obj Value 
+	Obj Value
 }
 
 func NewMemoryView(obj Value) *MemoryViewObject {
@@ -327,7 +328,6 @@ func (m *MemoryViewObject) ToBytes() []byte {
 	return nil
 }
 
-
 type WeakRefObject struct {
 	Referent Value
 }
@@ -345,7 +345,6 @@ func (w *WeakRefObject) Equals(o Value) bool { return w == o }
 func (w *WeakRefObject) HashKey() string     { return fmt.Sprintf("weakref:%p", w) }
 func (w *WeakRefObject) Deref() Value        { return w.Referent }
 
-
 type PropertyObject struct {
 	FGet Value
 	FSet Value
@@ -362,6 +361,57 @@ func (p *PropertyObject) Inspect() string     { return fmt.Sprintf("<property at
 func (p *PropertyObject) Truthy() bool        { return true }
 func (p *PropertyObject) Equals(o Value) bool { return p == o }
 func (p *PropertyObject) HashKey() string     { return fmt.Sprintf("property:%p", p) }
+
+func (p *PropertyObject) GetAttr(name string) (Value, bool) {
+	switch name {
+	case "getter":
+		return &BuiltinFunction{
+			Name: "getter",
+			Fn: func(args ...Value) (Value, error) {
+				if len(args) != 1 {
+					return nil, fmt.Errorf("TypeError: getter() takes 1 argument")
+				}
+				return NewProperty(args[0], p.FSet, p.FDel, p.Doc), nil
+			},
+		}, true
+	case "setter":
+		return &BuiltinFunction{
+			Name: "setter",
+			Fn: func(args ...Value) (Value, error) {
+				if len(args) != 1 {
+					return nil, fmt.Errorf("TypeError: setter() takes 1 argument")
+				}
+				return NewProperty(p.FGet, args[0], p.FDel, p.Doc), nil
+			},
+		}, true
+	case "deleter":
+		return &BuiltinFunction{
+			Name: "deleter",
+			Fn: func(args ...Value) (Value, error) {
+				if len(args) != 1 {
+					return nil, fmt.Errorf("TypeError: deleter() takes 1 argument")
+				}
+				return NewProperty(p.FGet, p.FSet, args[0], p.Doc), nil
+			},
+		}, true
+	case "fget":
+		if p.FGet != nil {
+			return p.FGet, true
+		}
+		return None, true
+	case "fset":
+		if p.FSet != nil {
+			return p.FSet, true
+		}
+		return None, true
+	case "fdel":
+		if p.FDel != nil {
+			return p.FDel, true
+		}
+		return None, true
+	}
+	return nil, false
+}
 
 type ClassMethodObject struct {
 	Func Value
@@ -395,7 +445,6 @@ func (sm *StaticMethodObject) Truthy() bool        { return true }
 func (sm *StaticMethodObject) Equals(o Value) bool { return sm == o }
 func (sm *StaticMethodObject) HashKey() string     { return fmt.Sprintf("staticmethod:%p", sm) }
 
-
 type FunctionObject struct {
 	CompiledFunction *bytecode.CompiledFunction
 }
@@ -409,9 +458,11 @@ func (f *FunctionObject) Equals(o Value) bool { return f == o }
 func (f *FunctionObject) HashKey() string     { return fmt.Sprintf("fn:%p", f) }
 
 type ClosureObject struct {
-	Fn       *bytecode.CompiledFunction
-	Free     []Value
-	Defaults []Value
+	Fn        *bytecode.CompiledFunction
+	Free      []Value
+	Defaults  []Value
+	Constants []Value
+	Names     []string
 }
 
 func (c *ClosureObject) Type() ValueType     { return TypeClosure }
@@ -419,7 +470,6 @@ func (c *ClosureObject) Inspect() string     { return fmt.Sprintf("<function %s>
 func (c *ClosureObject) Truthy() bool        { return true }
 func (c *ClosureObject) Equals(o Value) bool { return c == o }
 func (c *ClosureObject) HashKey() string     { return fmt.Sprintf("closure:%p", c) }
-
 
 type BuiltinFn func(args ...Value) (Value, error)
 
@@ -434,48 +484,50 @@ func (b *BuiltinFunction) Truthy() bool        { return true }
 func (b *BuiltinFunction) Equals(o Value) bool { return b == o }
 func (b *BuiltinFunction) HashKey() string     { return fmt.Sprintf("builtin:%s", b.Name) }
 
-
 type ClassObject struct {
 	Name  string
 	Bases []*ClassObject
-	
-	MRO     []*ClassObject
-	Methods map[string]Value 
-	Static  map[string]Value
-	Slots   []string
-	Doc     string
+
+	MRO         []*ClassObject
+	Methods     map[string]Value
+	Static      map[string]Value
+	cacheMu     sync.RWMutex
+	methodCache map[string]Value
+	Slots       []string
+	Doc         string
+	Annotations map[string]string
 }
 
 func NewClass(name string, bases []*ClassObject) *ClassObject {
 	cls := &ClassObject{
-		Name:    name,
-		Bases:   bases,
-		Methods: make(map[string]Value),
-		Static:  make(map[string]Value),
+		Name:        name,
+		Bases:       bases,
+		Methods:     make(map[string]Value),
+		Static:      make(map[string]Value),
+		methodCache: make(map[string]Value),
 	}
 	cls.MRO = computeMRO(cls)
 	return cls
 }
 
-
 func computeMRO(cls *ClassObject) []*ClassObject {
 	if len(cls.Bases) == 0 {
 		return []*ClassObject{cls}
 	}
-	
+
 	seqs := make([][]*ClassObject, 0, len(cls.Bases)+1)
 	for _, b := range cls.Bases {
 		mro := computeMRO(b)
 		seqs = append(seqs, append([]*ClassObject{}, mro...))
 	}
-	
+
 	bases := make([]*ClassObject, len(cls.Bases))
 	copy(bases, cls.Bases)
 	seqs = append(seqs, bases)
 
 	result := []*ClassObject{cls}
 	for {
-		
+
 		var nonempty [][]*ClassObject
 		for _, s := range seqs {
 			if len(s) > 0 {
@@ -485,7 +537,7 @@ func computeMRO(cls *ClassObject) []*ClassObject {
 		if len(nonempty) == 0 {
 			break
 		}
-		
+
 		var good *ClassObject
 	outer:
 		for _, s := range nonempty {
@@ -501,11 +553,11 @@ func computeMRO(cls *ClassObject) []*ClassObject {
 			break
 		}
 		if good == nil {
-			
+
 			break
 		}
 		result = append(result, good)
-		
+
 		for i, s := range nonempty {
 			if len(s) > 0 && s[0] == good {
 				nonempty[i] = s[1:]
@@ -522,17 +574,28 @@ func (c *ClassObject) Truthy() bool        { return true }
 func (c *ClassObject) Equals(o Value) bool { return c == o }
 func (c *ClassObject) HashKey() string     { return fmt.Sprintf("class:%s", c.Name) }
 
-
 func (c *ClassObject) LookupMethod(name string) (Value, bool) {
+	c.cacheMu.RLock()
+	if c.methodCache != nil {
+		if m, ok := c.methodCache[name]; ok {
+			c.cacheMu.RUnlock()
+			return m, true
+		}
+	}
+	c.cacheMu.RUnlock()
+
 	for _, cls := range c.MRO {
 		if m, ok := cls.Methods[name]; ok {
+			c.cacheMu.Lock()
+			if c.methodCache != nil {
+				c.methodCache[name] = m
+			}
+			c.cacheMu.Unlock()
 			return m, true
 		}
 	}
 	return nil, false
 }
-
-
 
 func (c *ClassObject) LookupMethodStartingAfter(name string, skip *ClassObject) (Value, *ClassObject, bool) {
 	found := false
@@ -551,7 +614,6 @@ func (c *ClassObject) LookupMethodStartingAfter(name string, skip *ClassObject) 
 	return nil, nil, false
 }
 
-
 func (c *ClassObject) HasSlots() bool {
 	for _, cls := range c.MRO {
 		if len(cls.Slots) > 0 {
@@ -560,7 +622,6 @@ func (c *ClassObject) HasSlots() bool {
 	}
 	return false
 }
-
 
 func (c *ClassObject) AllowsSlot(name string) bool {
 	for _, cls := range c.MRO {
@@ -572,7 +633,6 @@ func (c *ClassObject) AllowsSlot(name string) bool {
 	}
 	return false
 }
-
 
 func (c *ClassObject) IsSubclassOf(other *ClassObject) bool {
 	for _, cls := range c.MRO {
@@ -586,6 +646,7 @@ func (c *ClassObject) IsSubclassOf(other *ClassObject) bool {
 type InstanceObject struct {
 	Class  *ClassObject
 	Fields map[string]Value
+	VM     *VM
 }
 
 func NewInstance(cls *ClassObject) *InstanceObject {
@@ -596,23 +657,137 @@ func NewInstance(cls *ClassObject) *InstanceObject {
 }
 
 func (i *InstanceObject) Type() ValueType { return TypeInstance }
+
+func (i *InstanceObject) Str() string {
+	if m, ok := i.Class.LookupMethod("__str__"); ok {
+		if b, okB := m.(*BuiltinFunction); okB {
+			if res, err := b.Fn(i); err == nil {
+				if s, okS := res.(StringValue); okS {
+					return string(s)
+				}
+				return res.Inspect()
+			}
+		}
+		if cl, okCl := m.(*ClosureObject); okCl {
+			vm := i.VM
+			if vm == nil {
+				vm = NewForFunction(cl)
+			} else {
+				vm = vm.subVM()
+			}
+			if res, err := vm.callClosureDirect(cl, []Value{i}); err == nil {
+				if s, okS := res.(StringValue); okS {
+					return string(s)
+				}
+				return res.Inspect()
+			}
+		}
+	}
+	return i.Inspect()
+}
+
 func (i *InstanceObject) Inspect() string {
+	if m, ok := i.Class.LookupMethod("__repr__"); ok {
+		if b, okB := m.(*BuiltinFunction); okB {
+			if res, err := b.Fn(i); err == nil {
+				if s, okS := res.(StringValue); okS {
+					return string(s)
+				}
+				return res.Inspect()
+			}
+		}
+		if cl, okCl := m.(*ClosureObject); okCl {
+			vm := i.VM
+			if vm == nil {
+				vm = NewForFunction(cl)
+			} else {
+				vm = vm.subVM()
+			}
+			if res, err := vm.callClosureDirect(cl, []Value{i}); err == nil {
+				if s, okS := res.(StringValue); okS {
+					return string(s)
+				}
+				return res.Inspect()
+			}
+		}
+	}
 	return fmt.Sprintf("<%s object at %p>", i.Class.Name, i)
 }
 func (i *InstanceObject) Truthy() bool { return true }
 func (i *InstanceObject) Equals(o Value) bool {
+	if m, ok := i.Class.LookupMethod("__eq__"); ok {
+		if b, okB := m.(*BuiltinFunction); okB {
+			if res, err := b.Fn(i, o); err == nil {
+				return res.Truthy()
+			}
+		}
+		if cl, okCl := m.(*ClosureObject); okCl {
+			vm := i.VM
+			if vm == nil {
+				vm = NewForFunction(cl)
+			} else {
+				vm = vm.subVM()
+			}
+			if res, err := vm.callClosureDirect(cl, []Value{i, o}); err == nil {
+				return res.Truthy()
+			}
+		}
+	}
 	return i == o
 }
-func (i *InstanceObject) HashKey() string { return fmt.Sprintf("inst:%p", i) }
+func (i *InstanceObject) HashKey() string {
+	if m, ok := i.Class.LookupMethod("__hash__"); ok {
+		if b, okB := m.(*BuiltinFunction); okB {
+			if res, err := b.Fn(i); err == nil {
+				return fmt.Sprintf("custom_hash:%s", res.HashKey())
+			}
+		}
+		if cl, okCl := m.(*ClosureObject); okCl {
+			vm := i.VM
+			if vm == nil {
+				vm = NewForFunction(cl)
+			} else {
+				vm = vm.subVM()
+			}
+			if res, err := vm.callClosureDirect(cl, []Value{i}); err == nil {
+				return fmt.Sprintf("custom_hash:%s", res.HashKey())
+			}
+		}
+	}
+	return fmt.Sprintf("inst:%p", i)
+}
 
 func (i *InstanceObject) GetAttr(name string) (Value, bool) {
+	if method, ok := i.Class.LookupMethod(name); ok {
+		if prop, isProp := method.(*PropertyObject); isProp {
+			if prop.FGet == nil || IsNone(prop.FGet) {
+				return prop, true
+			}
+			if b, okB := prop.FGet.(*BuiltinFunction); okB {
+				if res, err := b.Fn(i); err == nil {
+					return res, true
+				}
+			}
+			if cl, okCl := prop.FGet.(*ClosureObject); okCl {
+				vm := i.VM
+				if vm == nil {
+					vm = NewForFunction(cl)
+				} else {
+					vm = vm.subVM()
+				}
+				if res, err := vm.callClosureDirect(cl, []Value{i}); err == nil {
+					return res, true
+				}
+			}
+			return prop, true
+		}
+	}
+
 	if val, ok := i.Fields[name]; ok {
 		return val, true
 	}
 	if method, ok := i.Class.LookupMethod(name); ok {
 		switch m := method.(type) {
-		case *PropertyObject:
-			return m, true
 		case *ClassMethodObject:
 			return &BoundMethodObject{Instance: nil, Method: m.Func, Class: i.Class, IsClassMethod: true}, true
 		case *StaticMethodObject:
@@ -625,7 +800,7 @@ func (i *InstanceObject) GetAttr(name string) (Value, bool) {
 			return m, true
 		}
 	}
-	
+
 	for _, cls := range i.Class.MRO {
 		if stat, ok := cls.Static[name]; ok {
 			return stat, true
@@ -643,7 +818,20 @@ func (i *InstanceObject) SetAttr(name string, val Value) error {
 			if prop.FSet == nil || IsNone(prop.FSet) {
 				return fmt.Errorf("AttributeError: can't set attribute '%s'", name)
 			}
-			
+			if b, okB := prop.FSet.(*BuiltinFunction); okB {
+				_, err := b.Fn(i, val)
+				return err
+			}
+			if cl, okCl := prop.FSet.(*ClosureObject); okCl {
+				vm := i.VM
+				if vm == nil {
+					vm = NewForFunction(cl)
+				} else {
+					vm = vm.subVM()
+				}
+				_, err := vm.callClosureDirect(cl, []Value{i, val})
+				return err
+			}
 			return nil
 		}
 	}
@@ -660,6 +848,20 @@ func (i *InstanceObject) DelAttr(name string) error {
 			if prop.FDel == nil || IsNone(prop.FDel) {
 				return fmt.Errorf("AttributeError: can't delete attribute '%s'", name)
 			}
+			if b, okB := prop.FDel.(*BuiltinFunction); okB {
+				_, err := b.Fn(i)
+				return err
+			}
+			if cl, okCl := prop.FDel.(*ClosureObject); okCl {
+				vm := i.VM
+				if vm == nil {
+					vm = NewForFunction(cl)
+				} else {
+					vm = vm.subVM()
+				}
+				_, err := vm.callClosureDirect(cl, []Value{i})
+				return err
+			}
 			return nil
 		}
 	}
@@ -670,10 +872,9 @@ func (i *InstanceObject) DelAttr(name string) error {
 	return nil
 }
 
-
 type SuperObject struct {
 	Instance  *InstanceObject
-	StartFrom *ClassObject 
+	StartFrom *ClassObject
 }
 
 func (s *SuperObject) Type() ValueType     { return TypeSuper }
@@ -684,8 +885,8 @@ func (s *SuperObject) HashKey() string     { return fmt.Sprintf("super:%p", s) }
 
 type BoundMethodObject struct {
 	Instance      *InstanceObject
-	Method        Value        
-	Class         *ClassObject 
+	Method        Value
+	Class         *ClassObject
 	IsClassMethod bool
 }
 
@@ -699,7 +900,6 @@ func (b *BoundMethodObject) Inspect() string {
 func (b *BoundMethodObject) Truthy() bool        { return true }
 func (b *BoundMethodObject) Equals(o Value) bool { return b == o }
 func (b *BoundMethodObject) HashKey() string     { return fmt.Sprintf("method:%p", b) }
-
 
 type ModuleObject struct {
 	Name    string
@@ -723,7 +923,6 @@ func (m *ModuleObject) GetAttr(name string) (Value, bool) {
 	v, ok := m.Exports[name]
 	return v, ok
 }
-
 
 type RangeObject struct {
 	Start int64
@@ -752,7 +951,6 @@ func (r *RangeObject) HashKey() string {
 	return fmt.Sprintf("range:%d:%d:%d", r.Start, r.Stop, r.Step)
 }
 
-
 type IteratorObject struct {
 	Items []Value
 	Index int
@@ -773,7 +971,6 @@ func (it *IteratorObject) Next() (Value, bool) {
 	return val, true
 }
 
-
 type ChannelObject struct {
 	Ch     chan Value
 	mu     sync.Mutex
@@ -790,8 +987,12 @@ func (c *ChannelObject) Truthy() bool        { return true }
 func (c *ChannelObject) Equals(o Value) bool { return c == o }
 func (c *ChannelObject) HashKey() string     { return fmt.Sprintf("chan:%p", c) }
 
-
-func (c *ChannelObject) Send(v Value) error {
+func (c *ChannelObject) Send(v Value) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = NewException("RuntimeError", "send on closed channel")
+		}
+	}()
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
@@ -802,7 +1003,6 @@ func (c *ChannelObject) Send(v Value) error {
 	return nil
 }
 
-
 func (c *ChannelObject) Recv() (Value, bool) {
 	v, ok := <-c.Ch
 	if !ok {
@@ -811,8 +1011,12 @@ func (c *ChannelObject) Recv() (Value, bool) {
 	return v, true
 }
 
-
-func (c *ChannelObject) Close() error {
+func (c *ChannelObject) Close() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = NewException("RuntimeError", "channel already closed")
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -823,13 +1027,11 @@ func (c *ChannelObject) Close() error {
 	return nil
 }
 
-
 func (c *ChannelObject) IsClosed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
 }
-
 
 type StackFrame struct {
 	Filename string
@@ -837,16 +1039,18 @@ type StackFrame struct {
 	Line     int
 }
 
-
-
 type ExceptionObject struct {
-	TypeStr         string       
-	Message         string       
-	Traceback       []StackFrame 
-	Cause           Value        
-	Context         Value        
-	SuppressContext bool         
-	Args            []Value      
+	TypeStr         string
+	Message         string
+	Filename        string
+	Line            int
+	Column          int
+	Text            string
+	Traceback       []StackFrame
+	Cause           Value
+	Context         Value
+	SuppressContext bool
+	Args            []Value
 }
 
 func NewException(typStr, msg string) *ExceptionObject {
@@ -860,6 +1064,166 @@ func (e *ExceptionObject) Equals(o Value) bool { return e == o }
 func (e *ExceptionObject) HashKey() string     { return fmt.Sprintf("exc:%s:%s", e.TypeStr, e.Message) }
 func (e *ExceptionObject) Error() string       { return e.Inspect() }
 
+func (e *ExceptionObject) GetAttr(name string) (Value, bool) {
+	switch name {
+	case "message":
+		return StringValue(e.Message), true
+	case "filename":
+		return StringValue(e.Filename), true
+	case "line", "lineno":
+		return IntValue(int64(e.Line)), true
+	case "column", "offset":
+		return IntValue(int64(e.Column)), true
+	case "text":
+		return StringValue(e.Text), true
+	case "args":
+		if len(e.Args) > 0 {
+			return NewTuple(e.Args...), true
+		}
+		return NewTuple(StringValue(e.Message)), true
+	}
+	return nil, false
+}
+
+// CoroutineObject represents an async coroutine created by an async def function.
+type CoroutineObject struct {
+	Closure  *ClosureObject
+	Args     []Value
+	Kwargs   *DictObject
+	parentVM *VM
+	result   Value
+	err      error
+	done     bool
+	mu       sync.Mutex
+}
+
+func NewCoroutine(parentVM *VM, cl *ClosureObject, args []Value, kwargs *DictObject) *CoroutineObject {
+	return &CoroutineObject{
+		parentVM: parentVM,
+		Closure:  cl,
+		Args:     args,
+		Kwargs:   kwargs,
+	}
+}
+
+func (c *CoroutineObject) Type() ValueType { return TypeCoroutine }
+func (c *CoroutineObject) Inspect() string {
+	return fmt.Sprintf("<coroutine object %s at %p>", c.Closure.Fn.Name, c)
+}
+func (c *CoroutineObject) Truthy() bool        { return true }
+func (c *CoroutineObject) Equals(o Value) bool { return c == o }
+func (c *CoroutineObject) HashKey() string     { return fmt.Sprintf("coro:%p", c) }
+
+func (c *CoroutineObject) Run(parentVM *VM) (Value, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.done {
+		return c.result, c.err
+	}
+	vm := parentVM
+	if vm == nil {
+		vm = c.parentVM
+	}
+	if vm == nil {
+		vm = NewForFunction(c.Closure)
+	} else {
+		vm = vm.subVM()
+	}
+	calleeIdx := 0
+	vm.stack[calleeIdx] = c.Closure
+	for i, a := range c.Args {
+		vm.stack[calleeIdx+1+i] = a
+	}
+	vm.sp = calleeIdx + 1 + len(c.Args)
+	if err := vm.callClosure(c.Closure, calleeIdx, c.Args, c.Kwargs); err != nil {
+		c.err = err
+		c.done = true
+		return nil, err
+	}
+	if err := vm.Run(); err != nil {
+		c.err = err
+		c.done = true
+		return nil, err
+	}
+	c.result = vm.lastPopped
+	if c.result == nil {
+		c.result = None
+	}
+	c.done = true
+	return c.result, nil
+}
+
+// GeneratorObject represents a paused/running generator created by a generator function with yield.
+type GeneratorObject struct {
+	VMInstance *VM
+	Closure    *ClosureObject
+	Args       []Value
+	Kwargs     *DictObject
+	subVM      *VM
+	started    bool
+	closed     bool
+	mu         sync.Mutex
+}
+
+func NewGenerator(parentVM *VM, cl *ClosureObject, args []Value, kwargs *DictObject) *GeneratorObject {
+	return &GeneratorObject{
+		VMInstance: parentVM,
+		Closure:    cl,
+		Args:       args,
+		Kwargs:     kwargs,
+	}
+}
+
+func (g *GeneratorObject) Type() ValueType { return TypeGenerator }
+func (g *GeneratorObject) Inspect() string {
+	return fmt.Sprintf("<generator object %s at %p>", g.Closure.Fn.Name, g)
+}
+func (g *GeneratorObject) Truthy() bool        { return true }
+func (g *GeneratorObject) Equals(o Value) bool { return g == o }
+func (g *GeneratorObject) HashKey() string     { return fmt.Sprintf("gen:%p", g) }
+
+func (g *GeneratorObject) Next() (Value, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.closed {
+		return nil, false
+	}
+
+	if !g.started {
+		g.started = true
+		g.subVM = g.VMInstance.subVM()
+		if err := g.subVM.callClosure(g.Closure, 0, g.Args, g.Kwargs); err != nil {
+			g.closed = true
+			return nil, false
+		}
+	}
+
+	if g.subVM.frameIndex <= 0 {
+		g.closed = true
+		return nil, false
+	}
+
+	g.subVM.isPaused = false
+	g.subVM.yieldVal = nil
+
+	err := g.subVM.Run()
+	if err != nil {
+		g.closed = true
+		return nil, false
+	}
+
+	if g.subVM.isPaused {
+		val := g.subVM.yieldVal
+		if val == nil {
+			val = None
+		}
+		return val, true
+	}
+
+	g.closed = true
+	return nil, false
+}
 
 type ExceptionGroupObject struct {
 	ExceptionObject
@@ -921,7 +1285,6 @@ func (eg *ExceptionGroupObject) Split(predicate func(Value) bool) (*ExceptionGro
 	return mGroup, rGroup
 }
 
-
 func (e *ExceptionObject) FormatTraceback() string {
 	if len(e.Traceback) == 0 {
 		return e.Inspect()
@@ -936,14 +1299,12 @@ func (e *ExceptionObject) FormatTraceback() string {
 	return sb.String()
 }
 
-
 func IsExceptionType(val Value, typStr string) bool {
 	if exc, ok := val.(*ExceptionObject); ok {
 		return exc.TypeStr == typStr || typStr == "Exception"
 	}
 	return false
 }
-
 
 func WrapError(err error) *ExceptionObject {
 	if exc, ok := err.(*ExceptionObject); ok {
@@ -952,45 +1313,11 @@ func WrapError(err error) *ExceptionObject {
 	return NewException("RuntimeError", err.Error())
 }
 
-
 type ExitError struct {
 	Code int
 }
 
 func (e *ExitError) Error() string { return fmt.Sprintf("SystemExit: %d", e.Code) }
-
-
-type GeneratorObject struct {
-	mu      sync.Mutex
-	fn      *ClosureObject
-	stack   [2048]Value
-	sp      int
-	frames  [256]Frame
-	fi      int 
-	ip      int 
-	done    bool
-	started bool
-	
-	constants []Value
-	names     []string
-	globals   map[string]Value
-	builtins  []*BuiltinFunction
-}
-
-func (g *GeneratorObject) Type() ValueType     { return TypeGenerator }
-func (g *GeneratorObject) Inspect() string     { return fmt.Sprintf("<generator object %s>", g.fn.Fn.Name) }
-func (g *GeneratorObject) Truthy() bool        { return true }
-func (g *GeneratorObject) Equals(o Value) bool { return g == o }
-func (g *GeneratorObject) HashKey() string     { return fmt.Sprintf("gen:%p", g) }
-
-func (g *GeneratorObject) Resume(val Value) (Value, error) {
-	if g.done {
-		return nil, fmt.Errorf("StopIteration")
-	}
-	
-	return None, nil
-}
-
 
 type RangeIterator struct {
 	current int64
@@ -1016,7 +1343,7 @@ func (ri *RangeIterator) Next() (Value, bool) {
 	if (ri.step > 0 && ri.current >= ri.stop) || (ri.step < 0 && ri.current <= ri.stop) {
 		return nil, false
 	}
-	val := IntValue(ri.current)
+	val := MakeInt(ri.current)
 	ri.current += ri.step
 	return val, true
 }

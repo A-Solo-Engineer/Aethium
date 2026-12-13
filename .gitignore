@@ -9,3 +9,7 @@ dist/
 *.out
 .DS_Store
 Thumbs.db
+.aethium_packages/
+aethium_modules/
+bin/
+.cache/

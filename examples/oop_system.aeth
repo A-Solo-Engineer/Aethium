@@ -1,0 +1,46 @@
+# Object Oriented Programming System in Aethium
+
+class BankAccount:
+    def __init__(self, owner, initial_balance=0):
+        self.owner = owner
+        self.balance = initial_balance
+        self.transactions = []
+
+    def deposit(self, amount):
+        if amount <= 0:
+            return "Invalid deposit amount"
+        self.balance = self.balance + amount
+        self.transactions.append(f"Deposit +{amount}")
+        return self.balance
+
+    def withdraw(self, amount):
+        if amount > self.balance:
+            return "Insufficient funds"
+        self.balance = self.balance - amount
+        self.transactions.append(f"Withdrawal -{amount}")
+        return self.balance
+
+    def statement(self):
+        return f"Account for {self.owner} | Balance: ${self.balance}"
+
+class SavingsAccount(BankAccount):
+    def __init__(self, owner, balance=0, interest_rate=0.05):
+        self.owner = owner
+        self.balance = balance
+        self.interest_rate = interest_rate
+        self.transactions = []
+
+    def apply_interest(self):
+        interest = self.balance * self.interest_rate
+        self.deposit(interest)
+        return interest
+
+acc = SavingsAccount("Alice", 1000, 0.08)
+print(acc.statement())
+
+acc.deposit(500)
+acc.withdraw(200)
+acc.apply_interest()
+
+print("Final statement:", acc.statement())
+print("Transaction history:", acc.transactions)

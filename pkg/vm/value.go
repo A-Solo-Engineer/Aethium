@@ -45,6 +45,7 @@ const (
 	TypeSuper          ValueType = "super"
 	TypeMemoryView     ValueType = "memoryview"
 	TypeWeakRef        ValueType = "weakref"
+	TypeCoroutine      ValueType = "coroutine"
 )
 
 type Value interface {
@@ -56,6 +57,26 @@ type Value interface {
 }
 
 type IntValue int64
+
+const (
+	intCacheMin = -128
+	intCacheMax = 262144
+)
+
+var intCache [intCacheMax - intCacheMin + 1]Value
+
+func init() {
+	for i := intCacheMin; i <= intCacheMax; i++ {
+		intCache[i-intCacheMin] = IntValue(i)
+	}
+}
+
+func MakeInt(v int64) Value {
+	if v >= intCacheMin && v <= intCacheMax {
+		return intCache[v-intCacheMin]
+	}
+	return IntValue(v)
+}
 
 func (v IntValue) Type() ValueType { return TypeInt }
 func (v IntValue) Inspect() string { return strconv.FormatInt(int64(v), 10) }
@@ -212,7 +233,6 @@ func (v StringValue) Equals(o Value) bool {
 }
 func (v StringValue) HashKey() string { return "str:" + string(v) }
 
-
 type BytesValue []byte
 
 func (b BytesValue) Type() ValueType { return TypeBytes }
@@ -238,7 +258,7 @@ func (b BytesValue) HashKey() string {
 	return "bytes:" + hex.EncodeToString(b)
 }
 func (b BytesValue) Decode(encoding string) (string, error) {
-	
+
 	return string(b), nil
 }
 func (b BytesValue) Hex() string {
@@ -246,7 +266,6 @@ func (b BytesValue) Hex() string {
 }
 
 type NoneVal struct{}
-
 
 var None = NoneVal{}
 
@@ -258,7 +277,6 @@ func (v NoneVal) Equals(o Value) bool {
 	return ok
 }
 func (v NoneVal) HashKey() string { return "none:None" }
-
 
 func IsNone(v Value) bool {
 	if v == nil {

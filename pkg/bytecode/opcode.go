@@ -9,8 +9,8 @@ import (
 type Opcode byte
 
 const (
-	OpHalt     Opcode = iota
-	OpConstant        
+	OpHalt Opcode = iota
+	OpConstant
 	OpPop
 	OpDup
 	OpRot2
@@ -44,65 +44,66 @@ const (
 	OpIs
 	OpIsNot
 	OpNot
-	OpJump             
-	OpJumpIfFalse      
-	OpJumpIfTrue       
-	OpJumpIfFalseOrPop 
-	OpJumpIfTrueOrPop  
-	OpGetGlobal        
-	OpSetGlobal        
-	OpGetLocal         
-	OpSetLocal         
-	OpGetFree          
-	OpSetFree          
-	OpGetBuiltin       
-	OpBuildList        
-	OpBuildTuple       
-	OpBuildDict        
-	OpBuildSet         
-	OpBuildString      
+	OpJump
+	OpJumpIfFalse
+	OpJumpIfTrue
+	OpJumpIfFalseOrPop
+	OpJumpIfTrueOrPop
+	OpGetGlobal
+	OpSetGlobal
+	OpGetLocal
+	OpSetLocal
+	OpGetFree
+	OpSetFree
+	OpGetBuiltin
+	OpBuildList
+	OpBuildTuple
+	OpBuildDict
+	OpBuildSet
+	OpBuildString
 	OpGetIndex
 	OpSetIndex
 	OpGetSlice
-	OpGetAttr    
-	OpSetAttr    
-	OpCall       
-	OpCallMethod 
+	OpGetAttr
+	OpSetAttr
+	OpCall
+	OpCallMethod
 	OpReturnValue
 	OpReturnNone
-	OpClosure   
-	OpMakeClass 
+	OpClosure
+	OpMakeClass
 	OpGetIter
-	OpForIter 
+	OpForIter
 	OpListAppend
 	OpDictAdd
-	OpUnpackSequence 
-	OpSetupExcept    
+	OpUnpackSequence
+	OpSetupExcept
 	OpPopExcept
 	OpRaise
-	OpGoSpawn       
-	OpMakeKwargs    
-	OpCallKw        
-	OpYield         
-	OpLoadClosure   
-	OpMakeGenerator 
-	OpAssert        
-	OpDeleteName    
-	OpSetupWith     
+	OpGoSpawn
+	OpMakeKwargs
+	OpCallKw
+	OpYield
+	OpLoadClosure
+	OpMakeGenerator
+	OpAssert
+	OpDeleteName
+	OpSetupWith
 	OpWithCleanup
 	OpPopBlock
-	OpImport           
-	OpSetSlice         
-	OpDeleteAttr       
-	OpDeleteIndex      
-	OpUnpackRest       
-	OpRaiseFrom        
-	OpMakeClassMethod  
-	OpMakeStaticMethod 
-	OpMakeProperty     
-	OpEllipsis         
-	OpBreakpoint       
-	OpAwait            
+	OpImport
+	OpSetSlice
+	OpDeleteAttr
+	OpDeleteIndex
+	OpUnpackRest
+	OpRaiseFrom
+	OpMakeClassMethod
+	OpMakeStaticMethod
+	OpMakeProperty
+	OpEllipsis
+	OpBreakpoint
+	OpAwait
+	OpCallStar
 	_OpcodeMax
 )
 
@@ -206,6 +207,16 @@ var definitions = map[Opcode]*Definition{
 	OpEllipsis:         {"OpEllipsis", []int{}},
 	OpBreakpoint:       {"OpBreakpoint", []int{}},
 	OpAwait:            {"OpAwait", []int{}},
+	OpCallStar:         {"OpCallStar", []int{2}},
+}
+
+// Name returns the human-readable mnemonic for an opcode, or "OpUnknown"
+// when the byte does not correspond to a defined instruction.
+func (op Opcode) Name() string {
+    if def, ok := definitions[op]; ok {
+        return def.Name
+    }
+    return "OpUnknown"
 }
 
 func Lookup(op byte) (*Definition, error) {

@@ -1,0 +1,21 @@
+# Concurrency Stress Test: 100 concurrent workers
+def test_channel_stress():
+    num_workers = 100
+    ch = chan(num_workers)
+
+    for i in range(num_workers):
+        val = i + 1
+        def worker():
+            ch.send(val)
+        go worker()
+
+    total = 0
+    for i in range(num_workers):
+        msg = ch.recv()
+        total = total + msg
+
+    expected = (num_workers * (num_workers + 1)) // 2
+    assert total == expected, "Stress channel sum mismatch: expected " + str(expected) + " got " + str(total)
+
+test_channel_stress()
+print("Concurrency Stress Tests Passed (100 workers)")

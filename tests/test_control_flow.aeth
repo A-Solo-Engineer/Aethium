@@ -1,0 +1,41 @@
+# Test control flow, branch folding, and loops
+def test_branches():
+    val = 42
+    result = "initial"
+    if True:
+        result = "branch_folded_true"
+    else:
+        result = "dead_code"
+    assert result == "branch_folded_true", "Constant branch folding failed"
+
+    if val > 100:
+        result = "gt100"
+    elif val > 40:
+        result = "gt40"
+    else:
+        result = "other"
+    assert result == "gt40", "Elif dispatch failed"
+
+def test_loops():
+    total = 0
+    i = 0
+    while i < 100:
+        i = i + 1
+        if i % 2 == 0:
+            continue
+        total = total + i
+        if total > 500:
+            break
+    assert total > 500, "Loop with continue and break failed"
+
+def test_for_in():
+    items = [1, 2, 3, 4, 5]
+    acc = 0
+    for x in items:
+        acc = acc + x
+    assert acc == 15, "For-in loop accumulation failed"
+
+test_branches()
+test_loops()
+test_for_in()
+print("Control Flow & Branch Folding Tests Passed")

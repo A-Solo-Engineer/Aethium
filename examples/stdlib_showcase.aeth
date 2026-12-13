@@ -1,0 +1,32 @@
+# Standard Library Showcase in Aethium
+
+import math
+import json
+import re
+
+print("--- Math Module ---")
+print("PI:", math.pi)
+print("sqrt(144):", math.sqrt(144))
+print("factorial(6):", math.factorial(6))
+print("gcd(48, 18):", math.gcd(48, 18))
+
+print("\n--- JSON Module ---")
+payload = {
+    "status": "success",
+    "data": [
+        {"id": 1, "name": "Task 1", "score": 98.5},
+        {"id": 2, "name": "Task 2", "score": 87.0}
+    ]
+}
+encoded = json.dumps(payload)
+print("Encoded JSON:", encoded)
+decoded = json.loads(encoded)
+print("Decoded status:", decoded["status"])
+print("First task name:", decoded["data"][0]["name"])
+
+print("\n--- Regular Expressions ---")
+text = "Contact us at support@aethium.org or dev@golang.org"
+emails = re.findall("[a-zA-Z0-9]+@[a-zA-Z0-9.]+", text)
+print("Extracted emails:", emails)
+censored = re.sub("golang", "aethium-engine", text)
+print("Censored text:", censored)

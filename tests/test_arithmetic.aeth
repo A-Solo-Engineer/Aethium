@@ -1,0 +1,37 @@
+# Test arithmetic and comparisons: Integer and Float fast paths
+def test_int_arithmetic():
+    a = 100
+    b = 25
+    assert a + b == 125, "Addition failed"
+    assert a - b == 75, "Subtraction failed"
+    assert a * b == 2500, "Multiplication failed"
+    assert a // b == 4, "Floor division failed"
+    assert a % b == 0, "Modulo failed"
+    assert 2 ** 10 == 1024, "Power failed"
+
+def test_float_arithmetic():
+    x = 10.5
+    y = 2.5
+    assert x + y == 13.0, "Float addition failed"
+    assert x - y == 8.0, "Float subtraction failed"
+    assert x * y == 26.25, "Float multiplication failed"
+    assert x / y == 4.2, "Float division failed"
+    assert x > y, "Float greater than failed"
+    assert y < x, "Float less than failed"
+    assert x >= 10.5, "Float greater equal failed"
+    assert y <= 2.5, "Float less equal failed"
+    assert x != y, "Float not equal failed"
+
+def test_bitwise():
+    p = 12
+    q = 5
+    assert p & q == 4, "Bitwise AND failed"
+    assert p | q == 13, "Bitwise OR failed"
+    assert p ^ q == 9, "Bitwise XOR failed"
+    assert p << 1 == 24, "Left shift failed"
+    assert p >> 1 == 6, "Right shift failed"
+
+test_int_arithmetic()
+test_float_arithmetic()
+test_bitwise()
+print("Arithmetic & Fast Path Tests Passed")

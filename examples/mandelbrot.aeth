@@ -1,0 +1,29 @@
+# Mandelbrot fractal renderer in Aethium
+
+def render_mandelbrot(width, height, max_iter):
+    for y in range(height):
+        line = ""
+        cy = (y - height / 2.0) * 4.0 / height
+        for x in range(width):
+            cx = (x - width / 2.0) * 4.0 / width - 0.5
+            zx = 0.0
+            zy = 0.0
+            i = 0
+            while i < max_iter and (zx * zx + zy * zy) < 4.0:
+                tmp = zx * zx - zy * zy + cx
+                zy = 2.0 * zx * zy + cy
+                zx = tmp
+                i = i + 1
+
+            if i == max_iter:
+                line = line + "#"
+            elif i > max_iter // 2:
+                line = line + "*"
+            elif i > max_iter // 4:
+                line = line + "."
+            else:
+                line = line + " "
+        print(line)
+
+print("--- Rendering Mandelbrot Set (40x20) ---")
+render_mandelbrot(40, 20, 30)
