@@ -55,7 +55,7 @@ Aethium supports configuring the runtime mode through CLI flags, project configu
 Runtime mode resolution follows a strict three-tier hierarchy:
 1. **Explicit CLI Flag**: `--jit` (forces JIT) or `--no-jit` (forces standard interpreter).
 2. **Project Configuration**: `[runtime] jit = true/false` inside `aethium.toml`.
-3. **Default**: Standard bytecode interpreter (`jit = false`).
+3. **Default**: The CLI enables JIT on supported platforms (Linux/macOS on AMD64/ARM64); otherwise it uses the bytecode interpreter.
 
 | CLI Option | `aethium.toml` Setting | Effective Runtime |
 |---|---|---|
@@ -63,7 +63,7 @@ Runtime mode resolution follows a strict three-tier hierarchy:
 | None | `jit = false` | Interpreter |
 | `--jit` | `jit = false` | JIT (CLI flag override) |
 | `--no-jit` | `jit = true` | Interpreter (CLI flag override) |
-| None | (missing file/field) | Interpreter (Default) |
+| None | (missing file/field) | JIT on supported platforms; otherwise interpreter |
 
 Conflicting CLI flags (specifying both `--jit` and `--no-jit`) are rejected immediately with an error.
 
@@ -95,14 +95,17 @@ JIT Available:  true
 ```
 
 ### 4. Go Embedding API
-When embedding Aethium in Go:
+When embedding Aethium in Go, a zero-valued config (including `engine.NewEngine()`)
+uses the interpreter. Enable JIT explicitly with `JITEnabled: true`:
 
 ```go
 eng := engine.NewEngineWithConfig(engine.Config{
-    JITEnabled: false, // false = bytecode interpreter, true = JIT
+    JITEnabled: true,
 })
 defer eng.Close()
 ```
+
+The CLI's platform-aware JIT default is resolved separately from the Go embedding API.
 
 ## Security Parity & Cache Isolation
 JIT execution cannot weaken sandbox policies or inherit another engine's permissions.

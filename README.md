@@ -139,7 +139,10 @@ In repeated runs of the `200k prime calculation` workload (15 runs median):
 - **Python:** 0.3903 s (~1.70× slower than JIT)
 - **Aethium interpreter:** 0.6640 s (~2.90× slower than JIT)
 
-JIT is enabled by default. See [BENCHMARKS.md](BENCHMARKS.md) and [COMPARISON.md](COMPARISON.md)
+The CLI enables JIT by default on supported platforms (Linux/macOS on AMD64/ARM64)
+and uses the interpreter where native JIT is unavailable. Go embeddings default to
+the interpreter unless `JITEnabled` is set. See [JIT.md](JIT.md) for runtime
+selection details, and [BENCHMARKS.md](BENCHMARKS.md) and [COMPARISON.md](COMPARISON.md)
 for full methodology, distributions, and reproduction instructions.
 
 ---

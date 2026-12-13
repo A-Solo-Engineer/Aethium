@@ -1,6 +1,6 @@
 # The Aethium Language Specification (SPECIFICATION.md)
 
-Version: 1.4.0
+Version: 1.4.0  
 Status: Formal Language Definition
 
 ---
@@ -431,3 +431,5 @@ Hot inner-loop patterns are executed via high-throughput fast paths:
 - **Chained Assignment**: Supports arbitrary assignment targets including identifiers (`a = b = 1`), attributes (`o1.x = o2.y = 2`), index targets (`l1[0] = l2[1] = 3`), slice targets (`l1[0:2] = l2[2:4] = [1, 2]`), and sequence unpacking (`(a, b) = (c, d) = (10, 20)`), evaluated strictly left-to-right with right-hand value preservation.
 - **Malformed Bytecode Validation**: Comprehensive guards reject invalid opcode bytes, out-of-range local/global/constant indexes, truncated operands, and invalid jump targets with clear `BytecodeError` exceptions.
 - **Concurrency & Goroutine Lifecycle**: Thread-safe global resolution with RWMutex, goroutine error recording (`DrainGoroutineErrors`), synchronization (`WaitGoroutines`), and context cancellation guards.
+
+

@@ -1,6 +1,6 @@
 # Aethium Standard Library Documentation (STDLIB.md)
 
-Version: 1.4.0
+Version: 1.4.0  
 Status: Official Specification & Reference Manual
 
 ---
