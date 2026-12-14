@@ -92,10 +92,10 @@ aethium -c "print('Hello, Aethium!')"
 # Inspect bytecode
 aethium disasm script.aeth
 
-# Format
+# Normalize trailing whitespace
 aethium fmt script.aeth
 
-# Lint
+# Run the available lint checks
 aethium lint script.aeth
 
 # Run tests
@@ -112,7 +112,8 @@ aethium test
 - `match`/`case` pattern matching
 - `*args`, `**kwargs`, walrus operator (`:=`)
 - Multiple inheritance with C3 MRO
-- `@classmethod`, `@staticmethod`, `@property`, `@dataclass`
+- `@classmethod`, `@staticmethod`, `@property`, and limited `@dataclass`
+  support (annotated fields are not recognized)
 - Generators and generator expressions
 - Type annotations (runtime-ignored, tooling-ready)
 - Exception chaining (`raise X from Y`)

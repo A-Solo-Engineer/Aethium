@@ -8,6 +8,8 @@ import (
 )
 
 // SafeNativeInvoke invokes native machine code via the defined Go/native ABI on POSIX platforms.
+// The historical name does not imply fault isolation: recover handles Go panics,
+// but faults raised by generated code can terminate the process.
 // Arguments are passed in registers:
 //
 //	AMD64: a0 in RAX, a1 in RBX, a2 in RCX, a3 in RDI

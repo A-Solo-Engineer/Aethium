@@ -1,5 +1,4 @@
 aethium.exe
-aethium
 aethium-mac
 aethium-linux
 installer/payload/
@@ -13,3 +12,5 @@ Thumbs.db
 aethium_modules/
 bin/
 .cache/
+Aethium_Bugs_Report.md
+Aethium_Bugs_Report

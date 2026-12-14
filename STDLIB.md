@@ -224,7 +224,7 @@ Higher-order functions and functional operations.
 ### `dataclasses`
 Declarative class definition generator.
 
-- `@dataclass`: Decorator automatically generating `__init__`, `__repr__`, `__eq__`, and field handling based on annotated attributes.
+- `@dataclass`: Generates `__init__`, `__repr__`, and `__eq__` using class attributes and slots. Annotated fields are not recognized.
 
 ---
 

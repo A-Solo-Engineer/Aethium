@@ -4,13 +4,13 @@
 
 ### Developer Tooling
 
-- Caret diagnostics: compile and runtime errors render the offending source line with a caret under the exact column
+- Compile-time caret diagnostics render the offending source line with a caret under the reported column; runtime errors currently print only the exception type and message
 - "Did you mean" suggestions for `NameError` using Levenshtein distance over the identifiers in the file
 - `aethium lsp`: JSON-RPC language server over stdio with diagnostics, completion, go-to-definition and hover
 - VS Code extension now launches the language server (`editors/vscode/extension.js`)
-- `aethium debug <file> [--break=LINE,...]`: line breakpoints, single stepping, and inspection of globals and locals
+- `aethium debug <file> [--break=LINE,...]`: module-level line breakpoints, stepping, and inspection of globals and locals; function-level breakpoints are not supported
 - `aethium profile <file>`: per-function instruction counts plus the hottest source line
-- Compiler emits a line table (`CompiledFunction.LineTable`) so tooling can map instruction offsets to source
+- Compiler emits source-line mappings for module-level instructions so tooling can map offsets to source
 
 ### Security
 
@@ -36,7 +36,7 @@
 - Type annotations: `x: int = 5`, `def f(n: int) -> str:`
 - Chained assignment: `a = b = 0` (identifier, attribute, and index targets)
 - `for` tuple unpacking: `for a, b in pairs:`
-- `@dataclass` decorator with `__repr__`, `__eq__`, `is_dataclass()`
+- Limited `@dataclass` decorator with `__init__`, `__repr__`, `__eq__`, and `is_dataclass()`; fields come from class attributes/slots, not annotations
 - `SyntaxError`, `ParseError`, `CompileError` as proper exception subclasses with `filename`, `line`, `column`, `text`
 - Relative imports: `from .utils import helper`
 - Package-level `__init__.aeth`

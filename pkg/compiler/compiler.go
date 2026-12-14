@@ -211,17 +211,14 @@ type Bytecode struct {
 	Instructions bytecode.Instructions
 	Constants    []interface{}
 	Names        []string
-	// LineTable maps a top-level instruction offset to its source line. It is
-	// only populated when KeepLineInfo is set, because peephole optimization
-	// rewrites offsets.
+	// LineTable maps a top-level instruction offset to its source line.
 	LineTable map[int]int
 }
 
 func (c *Compiler) Bytecode() *Bytecode {
 	ins := c.currentInstructions()
 	if c.KeepLineInfo {
-		// Optimization rewrites instruction offsets, which would invalidate the
-		// line table the debugger relies on. Debug builds keep the raw stream.
+		// Debug builds retain the raw stream and its source-line mappings.
 		return &Bytecode{
 			Instructions: ins,
 			Constants:    c.constants,

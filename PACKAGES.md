@@ -83,12 +83,11 @@ print(resp.status)
 
 Aethium searches for modules in this order:
 1. Built-in stdlib
-2. `./.aethium_packages/` (canonical directory for installed packages)
-3. `./aethium_modules/` (supported compatibility path for local packages)
-4. Script's own directory and ancestor tree
-5. Current working directory
-6. User package cache (`~/.aethium/packages` and `~/.aethium_packages`)
-7. `AETHIUM_PATH` environment variable
+2. The calling script's directory
+3. `.aethium_packages/` and `aethium_modules/` directories in the script's ancestor tree
+4. The working directory's `.aethium_packages/`, `aethium_modules/`, then the working directory, `examples/`, and `pkg/`
+5. User package caches (`~/.aethium/packages` and `~/.aethium_packages`)
+6. Each directory in the `AETHIUM_PATH` environment variable, in path-list order, when the sandbox permits reading that variable
 
 ## Package registry
 

@@ -25,8 +25,8 @@ All Aethium code begins execution within the high-performance bytecode interpret
    - **Register Allocation**: Linear scan register allocation assigns physical CPU registers without multi-tier re-profiling overhead.
    - **Machine Code Generation**: Emits target machine code for AMD64 (System V ABI) or ARM64 (Linux aarch64 & macOS Apple Silicon).
    - **Memory & Code Safety Verification**: Allocates memory pages (`mmap` RWX) verified by `VerifyMachineCodeSafety` (checking size bounds <= 64KB and architectural return opcodes `0xC3` for AMD64, `0xD65F03C0` for ARM64).
-   - **Fast Native Dispatch**: Directly invoked via `SafeNativeInvoke` from the VM execution loop.
-3. **Guard System & Deoptimization**: Hardware and type guards verify invariants (types, division by zero, integer overflow). If any guard fails, execution immediately and transparently deoptimizes back to the bytecode interpreter at the exact instruction boundary. The block is marked as rejected to avoid re-compilation loops.
+   - **Fast Native Dispatch**: Invoked via `SafeNativeInvoke` from the VM execution loop. On POSIX, faults raised by generated machine code are not recovered and may terminate the process.
+3. **Guards & Interpreter Fallback**: Specialized paths use type, division-by-zero, loop-bound, and (in some paths) integer-overflow guards. Guard coverage varies: the unboxed loop executor does not check arithmetic overflow, while the interpreter uses signed 64-bit wraparound. Implemented guards can fall back to the interpreter; they do not contain hardware faults from generated machine code.
 
 ## Platform support
 
@@ -42,8 +42,8 @@ All Aethium code begins execution within the high-performance bytecode interpret
 Windows support operates in interpreted mode because the Microsoft x64 ABI differs from
 the System V ABI used on Linux/macOS, and safe native memory allocation requires different
 calling conventions and stack space. If a user explicitly specifies `--jit` on Windows or
-another unsupported platform, the CLI returns an immediate descriptive error:
-`error: JIT compilation is not supported on windows/amd64 (native JIT supported on linux/darwin with amd64/arm64)`.
+another unsupported platform, the CLI returns an error. On Windows/AMD64, the message is:
+`Error: JIT compilation is unavailable on windows/amd64. Run without --jit or with --no-jit to use interpreter.`
 When enabled via project configuration (`aethium.toml`), Aethium logs a diagnostic note
 and safely executes via the high-performance bytecode interpreter.
 

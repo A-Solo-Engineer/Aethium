@@ -606,7 +606,7 @@ func (rc *RegistryClient) DownloadPackage(pkg, version string) ([]byte, string, 
 	}
 
 	if lastErr != nil && (strings.Contains(rc.BaseURL, "raw.githubusercontent.com") || strings.Contains(rc.BaseURL, "pkg.aethium.org")) {
-		return nil, "", fmt.Errorf("package registry %q is unreachable or package %s@%s was not found: %v (Note: registry is hosted at https://raw.githubusercontent.com/A-Solo-Engineer/Aethium/main/registry; verify network connection or specify custom registry via AETHIUM_REGISTRY)", rc.BaseURL, pkg, version, lastErr)
+		return nil, "", fmt.Errorf("package registry %q is unreachable or package %s@%s was not found: %v (registry: https://raw.githubusercontent.com/A-Solo-Engineer/Aethium/main/registry; verify the network connection and package name/version; Go callers can configure a custom registry with RegistryClient.BaseURL)", rc.BaseURL, pkg, version, lastErr)
 	}
 
 	return nil, "", fmt.Errorf("failed to download %s@%s after retries: %w", pkg, version, lastErr)
