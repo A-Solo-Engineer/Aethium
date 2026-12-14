@@ -28,7 +28,7 @@ type SecurityPolicy struct {
     AllowEnv          bool
     AllowedEnvVars    []string      // Specific env vars allowed ("*" = all)
     AllowNetwork      bool
-    AllowedHosts      []string      // Allowed hostnames ("*" = all)
+    AllowedHosts      []string      // Allowed hosts ("*" = public destinations; restricted IPs require an exact IP entry)
     AllowSubprocess   bool
     MaxMemoryBytes    int64         // 0 = no limit
     MaxExecutionTime  time.Duration // 0 = no limit
@@ -134,11 +134,11 @@ Starting in Aethium 1.4.0, the CLI (`aethium run`) is **sandboxed by default**:
 
 To grant privileges to a script, explicit opt-in CLI flags must be provided:
 - `--allow-os` (or `--allow-subprocess`): permits external command execution and full environment access.
-- `--allow-net` (or `--allow-network`): permits outbound network and socket operations.
+- `--allow-net` (or `--allow-network`): permits outbound access to public network destinations; restricted IP addresses remain blocked.
 - `--allow-fs[=path]`: permits filesystem read/write access (optionally scoped to a path).
-- `--allow-all`: grants full developer access for trusted local debugging.
+- `--allow-all`: grants OS, filesystem, and public network access for trusted local debugging; restricted IP addresses remain blocked.
 
-HTTP requests follow at most five HTTP(S) redirects, and each redirect destination is checked against the active network policy.
+HTTP requests accept only HTTP(S) URLs without user information, follow at most five redirects, and check each redirect against the active network policy. The client has a 30-second total timeout, a 10-second response-header timeout, and a 10 MiB response-body limit; read and size errors are returned. Each destination is resolved, all returned addresses are checked, and the connection is pinned to a validated IP. Loopback, link-local, private, carrier-grade NAT, unique-local, unspecified, multicast, and metadata addresses require an exact IP entry in `AllowedHosts`; `*` only permits public destinations. HTTP connections bypass environment-configured proxies. The CLI's `--allow-net` flag does not provide an IP allowlist override; embedders can explicitly allow an IP through `SecurityPolicy.AllowedHosts`.
 
 ## Security Audit: Uses of os/exec, syscall, and unsafe
 
@@ -261,7 +261,7 @@ Aethium provides concrete security guarantees for host applications embedding un
 3. **Interpreter and JIT Parity**: The bytecode interpreter and the JIT compiler enforce identical capability checks. JIT-compiled hot loops and native specialized blocks verify filesystem, subprocess, network, and environment permissions on every invocation. JIT code caches are strictly isolated per Engine instance.
 4. **Concurrency and Goroutine Inheritance**: Background goroutines spawned via the `go` keyword inherit the parent VM's sandbox context. All child goroutines execute under the exact same security policy and count against the Engine's `MaxGoroutines` budget.
 5. **Path Canonicalization & Traversal Defense**: Filesystem checks resolve absolute canonical paths and prevent directory traversal escapes (`../`), prefix collisions (`/allowed_dir_evil`), null-byte injections (`\x00`), and symlink escapes outside configured roots.
-6. **Network & Host Isolation**: Network access requires explicit enablement (`AllowNetwork: true`) and whitelist validation (`AllowedHosts`). Requests to disallowed hostnames, local IPs (`127.0.0.1`), or cloud metadata endpoints (`169.254.169.254`) are blocked.
+6. **Network & Host Isolation**: Network access requires explicit enablement (`AllowNetwork: true`) and whitelist validation (`AllowedHosts`). HTTP requests parse and authorize each URL, validate all resolved IPs, and connect only to a validated address. Restricted addresses (including loopback and cloud metadata) are blocked unless that exact IP is explicitly allowlisted.
 
 ## Sandbox Limitations
 
@@ -350,7 +350,7 @@ Execution is denied by default. Every capability requires an explicit grant:
 | Capability | CLI opt-in | Embedder opt-in |
 |---|---|---|
 | Subprocess / environment | `--allow-os` | `SecurityPolicy{AllowSubprocess: true}` |
-| Network / sockets | `--allow-net` | `SecurityPolicy{AllowNetwork: true}` |
+| Network / sockets | `--allow-net` (public destinations) | `SecurityPolicy{AllowNetwork: true, AllowedHosts: []string{"*"}}` |
 | Filesystem | `--allow-fs[=path]` | `SecurityPolicy{AllowFilesystem: true}` |
 | All of the above | `--allow-all` | all fields `true` |
 

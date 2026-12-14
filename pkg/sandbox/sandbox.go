@@ -291,6 +291,67 @@ func (s *Sandbox) CheckNetwork(targetHost string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	return s.checkNetworkLocked(targetHost)
+}
+
+// CheckNetworkResolvedIP validates both the requested host and one resolved
+// address before a connection is made.
+func (s *Sandbox) CheckNetworkResolvedIP(targetHost string, ip net.IP) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if err := s.checkNetworkLocked(targetHost); err != nil {
+		return err
+	}
+	if ip == nil {
+		return &SecurityError{Category: "network", Message: fmt.Sprintf("DNS returned an invalid address for '%s'", targetHost)}
+	}
+	if isRestrictedNetworkIP(ip) && !isExplicitlyAllowedIP(ip, s.Policy.AllowedHosts) {
+		return &SecurityError{Category: "network", Message: fmt.Sprintf("access to restricted IP '%s' resolved from '%s' blocked", ip, targetHost)}
+	}
+	return nil
+}
+
+// DialContext resolves a permitted host, validates every result, then dials
+// only one of those validated addresses to avoid a second DNS lookup.
+func (s *Sandbox) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid network address %q: %w", address, err)
+	}
+	if port == "" {
+		return nil, fmt.Errorf("invalid network address %q: missing port", address)
+	}
+	if err := s.CheckNetwork(address); err != nil {
+		return nil, err
+	}
+
+	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolving network host %q: %w", host, err)
+	}
+	if len(resolved) == 0 {
+		return nil, fmt.Errorf("resolving network host %q: no addresses returned", host)
+	}
+	for _, addr := range resolved {
+		if err := s.CheckNetworkResolvedIP(host, addr.IP); err != nil {
+			return nil, err
+		}
+	}
+
+	dialer := &net.Dialer{}
+	var dialErr error
+	for _, addr := range resolved {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		dialErr = err
+	}
+	return nil, dialErr
+}
+
+func (s *Sandbox) checkNetworkLocked(targetHost string) error {
 	if !s.Policy.AllowNetwork {
 		return &SecurityError{Category: "network", Message: fmt.Sprintf("network access disabled: connection to '%s' blocked", targetHost)}
 	}
@@ -310,6 +371,9 @@ func (s *Sandbox) CheckNetwork(targetHost string) error {
 	host = strings.TrimSpace(strings.ToLower(host))
 	host = strings.Trim(host, "[]")
 
+	if strings.HasSuffix(targetHost, ":") {
+		return &SecurityError{Category: "network", Message: fmt.Sprintf("invalid port in target '%s'", targetHost)}
+	}
 	if portStr != "" {
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
@@ -317,23 +381,15 @@ func (s *Sandbox) CheckNetwork(targetHost string) error {
 		}
 	}
 
-	// Check IP address restrictions: loopback, link-local, cloud metadata
+	// A wildcard allows public destinations only. Private destinations require
+	// an exact IP entry in AllowedHosts; a wildcard alone never opts them in.
 	parsedIP := net.ParseIP(host)
 	if parsedIP != nil {
-		isRestricted := parsedIP.IsLoopback() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsLinkLocalMulticast() || isCloudMetadata(parsedIP)
-		if isRestricted {
-			isAllowed := false
-			for _, allowed := range s.Policy.AllowedHosts {
-				allowed = strings.TrimSpace(strings.ToLower(allowed))
-				if allowed == "*" || allowed == host || allowed == parsedIP.String() {
-					isAllowed = true
-					break
-				}
-			}
-			if !isAllowed {
-				return &SecurityError{Category: "network", Message: fmt.Sprintf("access to restricted loopback, link-local, or metadata IP '%s' blocked", targetHost)}
-			}
+		if isRestrictedNetworkIP(parsedIP) && !isExplicitlyAllowedIP(parsedIP, s.Policy.AllowedHosts) {
+			return &SecurityError{Category: "network", Message: fmt.Sprintf("access to restricted IP '%s' blocked", targetHost)}
 		}
+	} else if looksLikeNonCanonicalIP(host) {
+		return &SecurityError{Category: "network", Message: fmt.Sprintf("non-canonical IP address '%s' blocked", targetHost)}
 	}
 
 	for _, allowed := range s.Policy.AllowedHosts {
@@ -348,6 +404,56 @@ func (s *Sandbox) CheckNetwork(targetHost string) error {
 	}
 
 	return &SecurityError{Category: "network", Message: fmt.Sprintf("outbound connection to '%s' not in allowed hosts list", targetHost)}
+}
+
+func isExplicitlyAllowedIP(ip net.IP, allowedHosts []string) bool {
+	for _, allowed := range allowedHosts {
+		allowed = strings.TrimSpace(allowed)
+		if parsed := net.ParseIP(strings.Trim(allowed, "[]")); parsed != nil && parsed.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRestrictedNetworkIP(ip net.IP) bool {
+	return !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() ||
+		ip.IsMulticast() || isCarrierGradeNAT(ip) || isCloudMetadata(ip)
+}
+
+func isCarrierGradeNAT(ip net.IP) bool {
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+func looksLikeNonCanonicalIP(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		if strings.HasPrefix(part, "0x") {
+			if len(part) == 2 {
+				return false
+			}
+			for _, r := range part[2:] {
+				if !(r >= '0' && r <= '9') && !(r >= 'a' && r <= 'f') {
+					return false
+				}
+			}
+			continue
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isCloudMetadata(ip net.IP) bool {

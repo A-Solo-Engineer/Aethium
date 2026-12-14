@@ -367,7 +367,7 @@ Aethium Abstract Syntax Tree inspection.
 
 ## 6. Networking & Subprocesses (Sandboxed)
 
-> **Security Note**: Operations in `http`, `socket`, and `subprocess` are sandbox-guarded. By default, attempting to invoke them without explicit CLI flags (`--allow-network`, `--allow-subprocess`) raises `PermissionError`.
+> **Security Note**: Operations in `http`, `socket`, and `subprocess` are sandbox-guarded. By default, attempting to invoke them without explicit CLI flags (`--allow-network`, `--allow-subprocess`) raises `PermissionError`. `--allow-network` grants public network access; restricted IP addresses remain blocked.
 
 ### `http`
 HTTP client capabilities (requires `--allow-network`).
@@ -376,6 +376,9 @@ HTTP client capabilities (requires `--allow-network`).
 - `post(url, body=None, headers={})`: Issues HTTP POST request.
 - `request(method, url, body=None, headers={})`: Generic HTTP request.
 - Requests follow at most five HTTP(S) redirects; each redirect destination is checked against the active network policy before it is contacted.
+- URLs must use HTTP or HTTPS and cannot include user information. Requests time out after 30 seconds, response headers after 10 seconds, and response bodies are limited to 10 MiB; read failures and oversized bodies are errors.
+- Network checks use the parsed URL and validate resolved addresses at connection time. Loopback, link-local, private, carrier-grade NAT, unique-local, unspecified, multicast, and metadata addresses are blocked, including when a hostname resolves to them. Access to a restricted IP requires that exact IP in `AllowedHosts`; `*` only allows public destinations.
+- HTTP connects directly and does not use environment-configured proxies, so the sandbox can validate and pin the destination IP.
 
 ---
 

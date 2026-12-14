@@ -547,9 +547,9 @@ func main() {
     disasmFlag := flag.Bool("disasm", false, "disassemble program to bytecode")
     allowOSFlag := flag.Bool("allow-os", false, "allow OS subprocess and system execution (sandboxed by default)")
     allowSubprocessFlag := flag.Bool("allow-subprocess", false, "alias for --allow-os")
-    allowNetFlag := flag.Bool("allow-net", false, "allow socket and network operations (sandboxed by default)")
+    allowNetFlag := flag.Bool("allow-net", false, "allow public network destinations (restricted IPs remain blocked)")
     allowNetworkFlag := flag.Bool("allow-network", false, "alias for --allow-net")
-    allowAllFlag := flag.Bool("allow-all", false, "grant full developer access: --allow-os --allow-net --allow-fs=all (trusted local debugging only)")
+    allowAllFlag := flag.Bool("allow-all", false, "grant --allow-os, --allow-net and --allow-fs=all (restricted IPs remain blocked)")
     var allowFSFlagStr string
     flag.Var(fsFlagValue{val: &allowFSFlagStr}, "allow-fs", "allow filesystem write and path access (roots or all; sandboxed by default)")
     jitFlag := flag.Bool("jit", false, "enable JIT compilation")
@@ -712,9 +712,9 @@ func printHelp() {
     fmt.Println()
     fmt.Println("Security & Sandbox Flags (CLI is sandboxed by default):")
     fmt.Println("  --allow-os       Opt-in to allow OS subprocesses and system calls (os.system, subprocess)")
-    fmt.Println("  --allow-net      Opt-in to allow network sockets and HTTP connections")
+    fmt.Println("  --allow-net      Opt-in to allow public destinations (restricted IPs remain blocked)")
     fmt.Println("  --allow-fs[=dir] Opt-in to allow filesystem write access (all, or comma-separated directory roots)")
-    fmt.Println("  --allow-all      Grant --allow-os --allow-net --allow-fs=all (trusted local debugging only)")
+    fmt.Println("  --allow-all      Grant --allow-os --allow-net --allow-fs=all (restricted IPs remain blocked)")
 }
 
 type fsFlagValue struct {

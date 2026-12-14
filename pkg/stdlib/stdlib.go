@@ -7,7 +7,9 @@ import (
     "io"
     "math"
     "math/rand"
+    "net"
     "net/http"
+    "net/url"
     "os"
     "os/exec"
     "path/filepath"
@@ -24,19 +26,67 @@ import (
 const Version = "1.4.0"
 
 const maxHTTPRedirects = 5
+const httpRequestTimeout = 30 * time.Second
+const httpResponseHeaderTimeout = 10 * time.Second
+const maxHTTPResponseBodyBytes = 10 * 1024 * 1024
 
-func extractHostFromURL(rawURL string) string {
-    u := rawURL
-    if idx := strings.Index(u, "://"); idx != -1 {
-        u = u[idx+3:]
+func parseAndAuthorizeHTTPURL(sb *sandbox.Sandbox, rawURL string) (*url.URL, error) {
+    parsedURL, err := url.Parse(rawURL)
+    if err != nil {
+        return nil, fmt.Errorf("ValueError: invalid HTTP URL: %w", err)
     }
-    if idx := strings.Index(u, "/"); idx != -1 {
-        u = u[:idx]
+    parsedURL.Scheme = strings.ToLower(parsedURL.Scheme)
+    if err := authorizeHTTPURL(sb, parsedURL); err != nil {
+        return nil, err
     }
-    if idx := strings.Index(u, "?"); idx != -1 {
-        u = u[:idx]
+    return parsedURL, nil
+}
+
+func authorizeHTTPURL(sb *sandbox.Sandbox, target *url.URL) error {
+    if target == nil {
+        return fmt.Errorf("ValueError: invalid HTTP URL")
     }
-    return u
+    if !strings.EqualFold(target.Scheme, "http") && !strings.EqualFold(target.Scheme, "https") {
+        return fmt.Errorf("ValueError: unsupported HTTP URL scheme %q", target.Scheme)
+    }
+    host := target.Hostname()
+    if target.User != nil || target.Host == "" || host == "" ||
+        strings.ContainsAny(host, "\\\x00") || strings.Contains(host, "%") ||
+        strings.HasSuffix(target.Host, ":") {
+        return fmt.Errorf("ValueError: invalid HTTP URL host")
+    }
+    return CheckNetworkAllowedWithSandbox(sb, target.Host)
+}
+
+func newSandboxHTTPClient(sb *sandbox.Sandbox) *http.Client {
+    dialContext := (&net.Dialer{}).DialContext
+    if sb != nil {
+        dialContext = sb.DialContext
+    }
+    transport := &http.Transport{ForceAttemptHTTP2: true}
+    if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+        transport = defaultTransport.Clone()
+    }
+    transport.DialContext = dialContext
+    transport.DialTLS = nil
+    transport.DialTLSContext = nil
+    transport.TLSNextProto = nil
+    transport.Proxy = nil
+    transport.ForceAttemptHTTP2 = true
+    transport.ResponseHeaderTimeout = httpResponseHeaderTimeout
+    return &http.Client{
+        Timeout:   httpRequestTimeout,
+        Transport: transport,
+        CheckRedirect: func(req *http.Request, via []*http.Request) error {
+            if len(via) > maxHTTPRedirects {
+                return fmt.Errorf("redirect limit of %d exceeded", maxHTTPRedirects)
+            }
+            if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
+                return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
+            }
+            return authorizeHTTPURL(sb, req.URL)
+        },
+    }
 }
 
 func init() {
@@ -829,20 +879,16 @@ func initReModule() *vm.ModuleObject {
 
 func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
     m := vm.NewModule("http")
-    client := &http.Client{
-        CheckRedirect: func(req *http.Request, via []*http.Request) error {
-            if len(via) > maxHTTPRedirects {
-                return fmt.Errorf("redirect limit of %d exceeded", maxHTTPRedirects)
-            }
-            if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
-                return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
-            }
-            return CheckNetworkAllowedWithSandbox(sb, req.URL.Host)
-        },
-    }
+    client := newSandboxHTTPClient(sb)
     makeResponse := func(resp *http.Response) (vm.Value, error) {
         defer resp.Body.Close()
-        body, _ := io.ReadAll(resp.Body)
+        body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxHTTPResponseBodyBytes)+1))
+        if err != nil {
+            return nil, fmt.Errorf("HTTPError: reading response body: %w", err)
+        }
+        if len(body) > maxHTTPResponseBodyBytes {
+            return nil, fmt.Errorf("HTTPError: response body exceeds %d-byte limit", maxHTTPResponseBodyBytes)
+        }
         d := vm.NewDict()
         d.Set(vm.StringValue("status_code"), vm.IntValue(int64(resp.StatusCode)))
         d.Set(vm.StringValue("text"), vm.StringValue(string(body)))
@@ -852,12 +898,16 @@ func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
         if len(args) == 0 {
             return nil, fmt.Errorf("TypeError: get() requires a URL")
         }
-        urlStr := args[0].Inspect()
-        host := extractHostFromURL(urlStr)
-        if err := CheckNetworkAllowedWithSandbox(sb, host); err != nil {
+        target, err := parseAndAuthorizeHTTPURL(sb, args[0].Inspect())
+        if err != nil {
             return nil, err
         }
-        resp, err := client.Get(urlStr)
+        req, err := http.NewRequest(http.MethodGet, target.String(), nil)
+        if err != nil {
+            return nil, fmt.Errorf("HTTPError: %v", err)
+        }
+        req.URL = target
+        resp, err := client.Do(req)
         if err != nil {
             return nil, fmt.Errorf("HTTPError: %v", err)
         }
@@ -867,16 +917,21 @@ func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
         if len(args) == 0 {
             return nil, fmt.Errorf("TypeError: post() requires a URL")
         }
-        urlStr := args[0].Inspect()
-        host := extractHostFromURL(urlStr)
-        if err := CheckNetworkAllowedWithSandbox(sb, host); err != nil {
+        target, err := parseAndAuthorizeHTTPURL(sb, args[0].Inspect())
+        if err != nil {
             return nil, err
         }
         body := ""
         if len(args) > 1 {
             body = args[1].Inspect()
         }
-        resp, err := client.Post(urlStr, "application/json", strings.NewReader(body))
+        req, err := http.NewRequest(http.MethodPost, target.String(), strings.NewReader(body))
+        if err != nil {
+            return nil, fmt.Errorf("HTTPError: %v", err)
+        }
+        req.URL = target
+        req.Header.Set("Content-Type", "application/json")
+        resp, err := client.Do(req)
         if err != nil {
             return nil, fmt.Errorf("HTTPError: %v", err)
         }

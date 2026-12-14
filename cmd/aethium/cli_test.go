@@ -238,14 +238,24 @@ func TestCLIDefaultSandboxAndOptInFlags(t *testing.T) {
 		t.Fatalf("expected PermissionError for network in output, got: %s", string(out))
 	}
 
-	// With --allow-net: permitted
+	// --allow-net permits hostname lookups but does not permit connections to
+	// loopback addresses under the wildcard public-host policy.
+	dnsScript := filepath.Join(tmpDir, "dns.aeth")
+	if err := os.WriteFile(dnsScript, []byte("import socket\nprint(socket.gethostbyname('localhost'))\n"), 0644); err != nil {
+		t.Fatalf("failed to write DNS script: %v", err)
+	}
+	cmd = exec.Command(bin, "run", "--allow-net", dnsScript)
+	cmd.Dir = tmpDir
+	out, err = cmd.CombinedOutput()
+	if err != nil || (!strings.Contains(string(out), "127.0.0.1") && !strings.Contains(string(out), "::1")) {
+		t.Fatalf("--allow-net did not permit localhost resolution: %v, out: %s", err, string(out))
+	}
+
+	// Loopback HTTP access remains blocked even when public network access is enabled.
 	cmd = exec.Command(bin, "run", "--allow-net", netScript)
 	cmd.Dir = tmpDir
 	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("expected --allow-net to permit network request, failed: %v, out: %s", err, string(out))
-	}
-	if !strings.Contains(string(out), "pong") {
-		t.Fatalf("expected response 'pong' with --allow-net, got: %s", string(out))
+	if err == nil || !strings.Contains(string(out), "restricted IP") {
+		t.Fatalf("--allow-net did not block loopback HTTP access: %v, out: %s", err, string(out))
 	}
 }
