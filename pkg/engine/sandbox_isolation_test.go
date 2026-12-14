@@ -661,6 +661,7 @@ func TestCrossEngineIsolationMultiTenantRegression(t *testing.T) {
 	// Tenant A: Can only read/write in tenantADir
 	engA := engine.NewEngineWithConfig(engine.Config{
 		AllowFilesystem: true,
+		ThreadSafe:      true,
 		SecurityPolicy: &sandbox.SecurityPolicy{
 			AllowFilesystem:   true,
 			AllowedReadRoots:  []string{tenantADir},
@@ -672,6 +673,7 @@ func TestCrossEngineIsolationMultiTenantRegression(t *testing.T) {
 	// Tenant B: Can only read/write in tenantBDir
 	engB := engine.NewEngineWithConfig(engine.Config{
 		AllowFilesystem: true,
+		ThreadSafe:      true,
 		SecurityPolicy: &sandbox.SecurityPolicy{
 			AllowFilesystem:   true,
 			AllowedReadRoots:  []string{tenantBDir},
@@ -683,6 +685,7 @@ func TestCrossEngineIsolationMultiTenantRegression(t *testing.T) {
 	// Auditor: Can read tenantADir and sharedPublicDir, but cannot write anywhere
 	engAuditor := engine.NewEngineWithConfig(engine.Config{
 		AllowFilesystem: true,
+		ThreadSafe:      true,
 		SecurityPolicy: &sandbox.SecurityPolicy{
 			AllowFilesystem:   true,
 			AllowedReadRoots:  []string{tenantADir, sharedPublicDir},
@@ -697,6 +700,7 @@ func TestCrossEngineIsolationMultiTenantRegression(t *testing.T) {
 		AllowNetwork:    false,
 		AllowSubprocess: false,
 		AllowEnv:        false,
+		ThreadSafe:      true,
 		SecurityPolicy: &sandbox.SecurityPolicy{
 			AllowFilesystem: false,
 			AllowNetwork:    false,

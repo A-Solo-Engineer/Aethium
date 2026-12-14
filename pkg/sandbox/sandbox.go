@@ -126,21 +126,49 @@ func NewSandbox(policy *SecurityPolicy) *Sandbox {
 	}
 }
 
+// resolveExistingPathPrefix canonicalizes existing ancestors of paths whose leaf does not exist yet.
+func resolveExistingPathPrefix(path string) (string, bool) {
+	path = filepath.Clean(path)
+	var suffix []string
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), true
+		}
+		if !os.IsNotExist(err) {
+			return "", false
+		}
+		if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+			return "", false
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return "", false
+		}
+		suffix = append(suffix, filepath.Base(path))
+		path = parent
+	}
+}
+
 // isSubPath checks whether target resides securely inside root directory without prefix escapes.
 func isSubPath(target, root string) bool {
-	// If target or root exists, evaluate symlinks to prevent symlink traversal
-	if realTarget, err := filepath.EvalSymlinks(target); err == nil {
-		target = realTarget
-	}
-	if realRoot, err := filepath.EvalSymlinks(root); err == nil {
-		root = realRoot
-	}
 	absTarget, err := filepath.Abs(filepath.Clean(target))
 	if err != nil {
 		return false
 	}
 	absRoot, err := filepath.Abs(filepath.Clean(root))
 	if err != nil {
+		return false
+	}
+	absTarget, ok := resolveExistingPathPrefix(absTarget)
+	if !ok {
+		return false
+	}
+	absRoot, ok = resolveExistingPathPrefix(absRoot)
+	if !ok {
 		return false
 	}
 	if absRoot == "/" || absRoot == "*" {
