@@ -138,6 +138,8 @@ To grant privileges to a script, explicit opt-in CLI flags must be provided:
 - `--allow-fs[=path]`: permits filesystem read/write access (optionally scoped to a path).
 - `--allow-all`: grants full developer access for trusted local debugging.
 
+HTTP requests follow at most five HTTP(S) redirects, and each redirect destination is checked against the active network policy.
+
 ## Security Audit: Uses of os/exec, syscall, and unsafe
 
 An exhaustive codebase audit was conducted across `pkg/stdlib`, `pkg/pkgmgr`, and `pkg/jit`. All identified uses are documented, justified, and secured with strict mitigations below:

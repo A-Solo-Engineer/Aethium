@@ -23,6 +23,8 @@ import (
 
 const Version = "1.4.0"
 
+const maxHTTPRedirects = 5
+
 func extractHostFromURL(rawURL string) string {
     u := rawURL
     if idx := strings.Index(u, "://"); idx != -1 {
@@ -827,6 +829,17 @@ func initReModule() *vm.ModuleObject {
 
 func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
     m := vm.NewModule("http")
+    client := &http.Client{
+        CheckRedirect: func(req *http.Request, via []*http.Request) error {
+            if len(via) > maxHTTPRedirects {
+                return fmt.Errorf("redirect limit of %d exceeded", maxHTTPRedirects)
+            }
+            if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
+                return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
+            }
+            return CheckNetworkAllowedWithSandbox(sb, req.URL.Host)
+        },
+    }
     makeResponse := func(resp *http.Response) (vm.Value, error) {
         defer resp.Body.Close()
         body, _ := io.ReadAll(resp.Body)
@@ -844,7 +857,7 @@ func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
         if err := CheckNetworkAllowedWithSandbox(sb, host); err != nil {
             return nil, err
         }
-        resp, err := http.Get(urlStr)
+        resp, err := client.Get(urlStr)
         if err != nil {
             return nil, fmt.Errorf("HTTPError: %v", err)
         }
@@ -863,7 +876,7 @@ func initHTTPModule(sb *sandbox.Sandbox) *vm.ModuleObject {
         if len(args) > 1 {
             body = args[1].Inspect()
         }
-        resp, err := http.Post(urlStr, "application/json", strings.NewReader(body))
+        resp, err := client.Post(urlStr, "application/json", strings.NewReader(body))
         if err != nil {
             return nil, fmt.Errorf("HTTPError: %v", err)
         }

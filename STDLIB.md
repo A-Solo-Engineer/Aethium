@@ -375,6 +375,7 @@ HTTP client capabilities (requires `--allow-network`).
 - `get(url, headers={})`: Issues HTTP GET request, returning response object (`status_code`, `text`, `json()`, `headers`).
 - `post(url, body=None, headers={})`: Issues HTTP POST request.
 - `request(method, url, body=None, headers={})`: Generic HTTP request.
+- Requests follow at most five HTTP(S) redirects; each redirect destination is checked against the active network policy before it is contacted.
 
 ---
 
