@@ -14,12 +14,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            go: '1.22.x'
+          - os: macos-latest
+            go: '1.26.x'
+          - os: windows-latest
+            go: '1.22.x'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22.x'
+          go-version: ${{ matrix.go }}
       - run: go vet ./...
       - run: go test -timeout 2m ./...
       - run: go build ./cmd/aethium
