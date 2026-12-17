@@ -268,7 +268,7 @@ Aethium provides concrete security guarantees for host applications embedding un
 While Aethium provides robust capability sandboxing, embedders should be aware of the following design limitations:
 
 1. **In-Process Cooperative Sandboxing**: The sandbox operates within the Go process address space. It provides capability-based access control rather than kernel-level hardware virtualization (such as Linux cgroups, namespaces, or seccomp-bpf filters).
-2. **Memory Quotas**: `MaxMemoryBytes` monitors and restricts Aethium runtime heap allocations (lists, dictionaries, objects, buffers). It does not directly restrict memory allocated by external Cgo libraries or the host OS process RSS (Resident Set Size).
+2. **Memory Quotas**: `MaxMemoryBytes` checks live VM stack/global script values, including strings, bytes, byte arrays, lists, tuples, dictionaries, sets, frozen sets, and memory views. It is per-VM accounting; it does not measure host RSS or restrict temporary allocations between VM checkpoints, FFI/native code, or external Cgo libraries.
 3. **Instruction Quotas and Timeouts**: `MaxExecutionTime` and instruction counting are evaluated at loop back-edges, function calls, and VM instruction dispatch cycles. Long-running or blocking foreign C/Go FFI functions must implement their own context cancellation.
 4. **Subprocess Privileges**: When `AllowSubprocess: true` is granted, spawned subprocesses run with the host OS user permissions. Host environments running completely untrusted multi-tenant workloads should pair Aethium with OS-level containers (Docker, gVisor, or Firecracker).
 

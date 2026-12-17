@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aethium/pkg/ffi"
+	"aethium/pkg/sandbox"
 	"aethium/pkg/vm"
 )
 
@@ -764,6 +765,39 @@ go delayed_fail_2()
 	errs := eng.WaitAndDrainGoroutineErrors()
 	if len(errs) != 2 {
 		t.Fatalf("expected 2 goroutine errors captured, got %d: %v", len(errs), errs)
+	}
+}
+
+func TestEngineExecuteWithContextTimesOut(t *testing.T) {
+	eng := NewEngineWithConfig(Config{MaxInstructions: 10_000_000})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := eng.ExecuteWithContext(ctx, "timeout.aeth", "while True:\n    pass\n")
+	if err == nil {
+		t.Fatal("expected execution timeout")
+	}
+	if !strings.Contains(err.Error(), "execution cancelled") {
+		t.Fatalf("unexpected timeout error: %v", err)
+	}
+}
+
+func TestEngineMemoryLimitUsesLiveVMValues(t *testing.T) {
+	secPolicy := &sandbox.SecurityPolicy{
+		AllowNetwork:   false,
+		MaxMemoryBytes: 1024,
+	}
+	eng := NewEngineWithConfig(Config{
+		SecurityPolicy:  secPolicy,
+		MaxInstructions: 100_000,
+	})
+
+	_, err := eng.Execute("memory.aeth", "items = [1] * 10000\ni = 0\nwhile i < 10000:\n    i = i + 1\n")
+	if err == nil {
+		t.Fatal("expected live script memory limit")
+	}
+	if !strings.Contains(err.Error(), "maximum memory limit exceeded") {
+		t.Fatalf("unexpected memory limit error: %v", err)
 	}
 }
 

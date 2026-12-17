@@ -1,6 +1,7 @@
 package main
 
 import (
+    "context"
     "flag"
     "fmt"
     "os"
@@ -26,6 +27,8 @@ import (
     "aethium/pkg/tooling"
     "aethium/pkg/vm"
 )
+
+const cliMaxInstructions = 10_000_000
 
 func main() {
     if len(os.Args) > 1 {
@@ -160,6 +163,7 @@ func main() {
                 AllowSubprocess: allowOS,
                 AllowNetwork:    allowNet,
                 AllowFilesystem: allowFS != "",
+                MaxInstructions: cliMaxInstructions,
                 SecurityPolicy:  secPolicy,
             })
             defer eng.Close()
@@ -175,7 +179,9 @@ func main() {
                 return
             }
 
-            _, err = eng.Execute(targetFile, string(content))
+            ctx, cancel := context.WithTimeout(context.Background(), secPolicy.MaxExecutionTime)
+            _, err = eng.ExecuteWithContext(ctx, targetFile, string(content))
+            cancel()
             if err != nil {
                 fmt.Fprintf(os.Stderr, "%s\n", diagnostics.FormatWithNames(err, string(content), targetFile))
                 os.Exit(1)
@@ -620,6 +626,7 @@ func main() {
         AllowSubprocess: allowOS,
         AllowNetwork:    allowNet,
         AllowFilesystem: allowFS != "",
+        MaxInstructions: cliMaxInstructions,
         SecurityPolicy:  secPolicy,
     })
     defer eng.Close()
@@ -642,7 +649,9 @@ func main() {
             fmt.Println(bc.Instructions.String())
             return
         }
-        val, err := eng.Execute("<cmd>", *cmdFlag)
+        ctx, cancel := context.WithTimeout(context.Background(), secPolicy.MaxExecutionTime)
+        val, err := eng.ExecuteWithContext(ctx, "<cmd>", *cmdFlag)
+        cancel()
         if err != nil {
             fmt.Fprintf(os.Stderr, "%v\n", err)
             os.Exit(1)
@@ -671,7 +680,9 @@ func main() {
             return
         }
 
-        _, err = eng.Execute(filename, string(content))
+        ctx, cancel := context.WithTimeout(context.Background(), secPolicy.MaxExecutionTime)
+        _, err = eng.ExecuteWithContext(ctx, filename, string(content))
+        cancel()
         if err != nil {
             fmt.Fprintf(os.Stderr, "%v\n", err)
             os.Exit(1)

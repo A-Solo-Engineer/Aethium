@@ -126,6 +126,19 @@ func NewSandbox(policy *SecurityPolicy) *Sandbox {
 	}
 }
 
+// MaxMemoryBytes returns the configured process memory limit.
+func (s *Sandbox) MaxMemoryBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.Policy == nil {
+		return 0
+	}
+	return s.Policy.MaxMemoryBytes
+}
+
 // resolveExistingPathPrefix canonicalizes existing ancestors of paths whose leaf does not exist yet.
 func resolveExistingPathPrefix(path string) (string, bool) {
 	path = filepath.Clean(path)

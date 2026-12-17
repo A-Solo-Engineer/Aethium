@@ -8,6 +8,7 @@ import (
     "io"
     "math"
     "os"
+    "reflect"
     "strings"
     "sync"
     "sync/atomic"
@@ -494,6 +495,85 @@ func fastLoopKey(name string, pos int) string {
     return name + "_loop_" + string(buf[i:])
 }
 
+func (vm *VM) accountedMemory() uint64 {
+    visited := make(map[string]bool)
+    var total uint64
+    var add func(Value)
+    add = func(value Value) {
+        if value == nil {
+            return
+        }
+        switch v := value.(type) {
+        case StringValue:
+            total += uint64(len(v)) + 16
+        case BytesValue:
+            total += uint64(cap(v)) + 24
+        case IntValue, FloatValue, BoolValue, ComplexValue, NoneVal:
+            total += 16
+        default:
+            rv := reflect.ValueOf(value)
+            if rv.Kind() == reflect.Ptr {
+                key := fmt.Sprintf("%T:%x", value, rv.Pointer())
+                if visited[key] {
+                    return
+                }
+                visited[key] = true
+            }
+            switch v := value.(type) {
+            case *ListObject:
+                total += 64 + uint64(cap(v.Elements))*16
+                for _, element := range v.Elements {
+                    add(element)
+                }
+            case *TupleObject:
+                total += 64 + uint64(cap(v.Elements))*16
+                for _, element := range v.Elements {
+                    add(element)
+                }
+            case *DictObject:
+                total += 64 + uint64(len(v.Pairs))*48
+                for _, pair := range v.Pairs {
+                    add(pair.Key)
+                    add(pair.Value)
+                }
+            case *SetObject:
+                total += 64 + uint64(len(v.Elements))*48
+                for _, element := range v.Elements {
+                    add(element)
+                }
+            case *FrozensetObject:
+                total += 64 + uint64(len(v.Elements))*48
+                for _, element := range v.Elements {
+                    add(element)
+                }
+            case *ByteArrayObject:
+                total += 64 + uint64(cap(v.Bytes))
+            case *MemoryViewObject:
+                total += 64
+                add(v.Obj)
+            default:
+                total += 64
+            }
+        }
+    }
+
+    for i := 0; i < vm.sp; i++ {
+        add(vm.stack[i])
+    }
+    if vm.globals != nil {
+        if vm.globalsMu != nil {
+            vm.globalsMu.RLock()
+        }
+        for _, value := range vm.globals {
+            add(value)
+        }
+        if vm.globalsMu != nil {
+            vm.globalsMu.RUnlock()
+        }
+    }
+    return total
+}
+
 func (vm *VM) Run() (retErr error) {
     defer func() {
         if r := recover(); r != nil {
@@ -502,6 +582,10 @@ func (vm *VM) Run() (retErr error) {
     }()
 
     var insCount uint32
+    maxMemoryBytes := int64(0)
+    if vm.sandbox != nil {
+        maxMemoryBytes = vm.sandbox.MaxMemoryBytes()
+    }
     var frame *Frame
     var ins bytecode.Instructions
     lastFrameIndex := -1
@@ -521,6 +605,9 @@ func (vm *VM) Run() (retErr error) {
 
         if insCount&8191 == 0 && vm.ctx != nil && vm.ctx.Err() != nil {
             return vm.runtimeError("RuntimeError", "execution cancelled: %v", vm.ctx.Err())
+        }
+        if insCount&8191 == 0 && maxMemoryBytes > 0 && vm.accountedMemory() > uint64(maxMemoryBytes) {
+            return vm.runtimeError("ResourceLimitError", "maximum memory limit exceeded (%d bytes)", maxMemoryBytes)
         }
 
         if vm.frameIndex != lastFrameIndex {

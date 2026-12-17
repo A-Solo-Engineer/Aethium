@@ -211,6 +211,7 @@ Provides syntax highlighting and keyword support for `.aeth` files.
 | [JIT.md](JIT.md) | JIT compiler architecture |
 | [SECURITY.md](SECURITY.md) | Sandbox configuration |
 | [PACKAGES.md](PACKAGES.md) | Package system and registry |
+| [PACKAGE_LISTING_GUIDE.md](PACKAGE_LISTING_GUIDE.md) | Step-by-step guide for listing a package in the registry |
 | [BENCHMARKS.md](BENCHMARKS.md) | Benchmark methodology and results |
 | [COMPARISON.md](COMPARISON.md) | Comparison with Python, Go, and Rust |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local setup, tests, and release builds |
